@@ -90,9 +90,9 @@ function persist() {
 
 /* ============ overlays + Android back button ============ */
 const stack = [];
-function pushOverlay(fn) { stack.push(fn); history.pushState({ o: 1 }, ''); }
-window.addEventListener('popstate', () => { const fn = stack.pop(); if (fn) fn(); });
-function closeThen(fn) { history.back(); setTimeout(fn, 80); }
+function pushOverlay(fn) { stack.push(fn); }
+function closeTop() { const fn = stack.pop(); if (fn) fn(); }
+function closeThen(fn) { closeTop(); setTimeout(fn, 40); }
 
 /* ============ toast ============ */
 let toastTimer;
@@ -253,11 +253,17 @@ function lockNow() {
   $('#app').hidden = true; $('#list').replaceChildren(); $('#q').value = ''; query = '';
   unlockFlow();
 }
+let pickerOpen = false;   // true while the system file chooser is showing
 document.addEventListener('visibilitychange', () => {
   if (!key) return;
   const wait = (meta && meta.autolock) || 0;
-  if (document.hidden) { hiddenAt = Date.now(); if (wait === 0) lockNow(); }
-  else if (hiddenAt && (Date.now() - hiddenAt) / 1000 >= wait) lockNow();
+  if (document.hidden) {
+    hiddenAt = Date.now();
+    if (wait === 0 && !pickerOpen) lockNow();
+  } else {
+    if (pickerOpen) { hiddenAt = 0; setTimeout(() => { pickerOpen = false; }, 4000); return; }
+    if (hiddenAt && (Date.now() - hiddenAt) / 1000 >= wait) lockNow();
+  }
 });
 
 /* ============ notes list ============ */
@@ -407,10 +413,10 @@ function closeEditor() {
   }
   render();
 }
-$('#edBack').addEventListener('click', () => history.back());
+$('#edBack').addEventListener('click', () => closeTop());
 $('#edPin').addEventListener('click', () => { syncEd(); ed.n.pinned = !ed.n.pinned; fillEditor(); });
-$('#edArchive').addEventListener('click', () => { ed.action = 'archive'; history.back(); });
-$('#edDelete').addEventListener('click', () => { ed.action = 'delete'; history.back(); });
+$('#edArchive').addEventListener('click', () => { ed.action = 'archive'; closeTop(); });
+$('#edDelete').addEventListener('click', () => { ed.action = 'delete'; closeTop(); });
 $('#edTitle').addEventListener('input', () => { ed.n.title = $('#edTitle').value; });
 $('#edText').addEventListener('input', () => { ed.n.body = $('#edText').value; });
 $('#edConvert').addEventListener('click', () => {
@@ -454,7 +460,7 @@ function openSheet() {
   buildSheet(); $('#sheet').hidden = false;
   pushOverlay(() => { $('#sheet').hidden = true; });
 }
-$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') history.back(); });
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeTop(); });
 
 async function changePin() {
   const old = await askPin('Current PIN', '', { cancel: true });
@@ -510,10 +516,10 @@ async function doRestore() {
   localStorage.setItem('vn_meta', JSON.stringify(obj.meta));
   if (obj.data) localStorage.setItem('vn_data', JSON.stringify(obj.data)); else localStorage.removeItem('vn_data');
   meta = obj.meta;
-  history.back();
+  closeTop();
   setTimeout(() => { lockNow(); }, 80);
 }
-$('#dlgCancel').addEventListener('click', () => history.back());
+$('#dlgCancel').addEventListener('click', () => closeTop());
 $('#dlgOk').addEventListener('click', doRestore);
 
 /* ============ labels ============ */
@@ -610,7 +616,7 @@ function modal({ title, text, body, buttons }) {
     let result = null;
     buttons.forEach(b => acts.append(h('button', {
       class: 'btn' + (b.primary ? ' p' : '') + (b.danger ? ' d' : ''), text: b.label,
-      onclick: () => { result = b.value; history.back(); }
+      onclick: () => { result = b.value; closeTop(); }
     })));
     m.hidden = false;
     pushOverlay(() => { m.hidden = true; res(result); });
@@ -703,29 +709,36 @@ function fromOwn(o) {
 }
 const dupKey = n => [n.type, n.title.trim(), n.body.trim(), n.items.map(i => i.t.trim()).join('\n')].join('\u0001');
 
-// Minimal zip reader so the Takeout .zip can be picked as-is
-async function readZip(buf) {
-  const dv = new DataView(buf), u8 = new Uint8Array(buf);
-  let e = u8.length - 22;
-  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
-  if (e < 0) throw new Error('not a zip');
-  const count = dv.getUint16(e + 10, true);
-  let off = dv.getUint32(e + 16, true);
-  const out = [];
+// Zip reader: reads only the directory and the .json entries, so big Takeout zips (with photos) are fine
+async function readZip(file) {
+  const size = file.size;
+  const tail = new Uint8Array(await file.slice(Math.max(0, size - 66000), size).arrayBuffer());
+  const tdv = new DataView(tail.buffer);
+  let e = tail.length - 22;
+  while (e >= 0 && tdv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('This does not look like a zip file');
+  const count = tdv.getUint16(e + 10, true), cdSize = tdv.getUint32(e + 12, true), cdOff = tdv.getUint32(e + 16, true);
+  if (cdOff === 0xFFFFFFFF) throw new Error('This zip is too large to read. Download Takeout in smaller parts.');
+  const cd = new Uint8Array(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const dv = new DataView(cd.buffer);
+  const out = []; let off = 0;
   for (let i = 0; i < count; i++) {
-    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    if (off + 46 > cd.length || dv.getUint32(off, true) !== 0x02014b50) break;
     const method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true);
     const nlen = dv.getUint16(off + 28, true), xlen = dv.getUint16(off + 30, true), clen = dv.getUint16(off + 32, true);
     const lho = dv.getUint32(off + 42, true);
-    const name = dec.decode(u8.subarray(off + 46, off + 46 + nlen));
+    const name = dec.decode(cd.subarray(off + 46, off + 46 + nlen));
     off += 46 + nlen + xlen + clen;
     if (!/\.json$/i.test(name)) continue;
-    const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
-    const data = u8.subarray(start, start + csize);
+    const head = new DataView(await file.slice(lho, lho + 30).arrayBuffer());
+    const start = lho + 30 + head.getUint16(26, true) + head.getUint16(28, true);
+    const data = file.slice(start, start + csize);
     let text;
-    if (method === 0) text = dec.decode(data);
-    else if (method === 8) text = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
-    else continue;
+    if (method === 0) text = await data.text();
+    else if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('This phone cannot unzip here. Unzip the file and pick the .json files instead.');
+      text = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    } else continue;
     out.push({ name, text });
   }
   return out;
@@ -733,27 +746,33 @@ async function readZip(buf) {
 async function openImport() {
   let picked = null;
   const input = h('input', { type: 'file', multiple: '', hidden: '' });
-  input.addEventListener('change', () => { picked = Array.from(input.files); history.back(); });
+  input.addEventListener('click', () => { pickerOpen = true; });
+  input.addEventListener('change', () => { pickerOpen = false; picked = Array.from(input.files); closeTop(); });
   const body = h('div', {},
     h('ol', {},
       h('li', { text: 'On a computer or phone, open takeout.google.com.' }),
       h('li', { text: 'Choose "Deselect all", then tick only Keep, and create the export.' }),
       h('li', { text: 'Download the .zip to this phone, then pick it below. You can also pick the .json note files.' })),
     h('p', { text: 'Text, checklists, colors, labels, pins and archived notes come across. Images and drawings do not, and trashed notes are skipped. Notes you already have are not duplicated.' }),
-    h('label', { class: 'btn p' }, 'Choose files', input));
+    h('label', { class: 'btn p', onclick: () => { pickerOpen = true; } }, 'Choose files', input));
   await modal({ title: 'Import from Google Keep', body, buttons: [{ label: 'Cancel', value: null }] });
   if (picked && picked.length) importFiles(picked);
 }
 async function importFiles(files) {
+  try { await importFilesInner(files); }
+  catch (e) { await modal({ title: 'Import failed', text: (e && e.message) || 'Something went wrong while importing.', buttons: [{ label: 'Close', value: true, primary: true }] }); }
+}
+async function importFilesInner(files) {
   toast('Importing…');
   const objs = []; let bad = 0;
+  let firstErr = '';
   for (const f of files) {
     try {
-      const buf = await f.arrayBuffer(), u = new Uint8Array(buf);
+      const u = new Uint8Array(await f.slice(0, 2).arrayBuffer());
       if (u[0] === 0x50 && u[1] === 0x4B) {
-        for (const en of await readZip(buf)) { try { objs.push(JSON.parse(en.text)); } catch (_) { bad++; } }
-      } else objs.push(JSON.parse(dec.decode(buf)));
-    } catch (e) { bad++; }
+        for (const en of await readZip(f)) { try { objs.push(JSON.parse(en.text)); } catch (_) { bad++; } }
+      } else objs.push(JSON.parse(await f.text()));
+    } catch (e) { bad++; if (!firstErr) firstErr = e && e.message ? e.message : String(e); }
   }
   const cand = []; let skipped = 0;
   const take = o => {
@@ -777,21 +796,39 @@ async function importFiles(files) {
   else lines.push('No new notes were found in those files.');
   if (dups) lines.push(dups + ' already here, so skipped.');
   if (skipped) lines.push(skipped + ' skipped (trashed or empty).');
-  if (bad) lines.push(bad + ' file(s) could not be read. If the zip failed, unzip it and pick the .json files from the Keep folder.');
+  if (bad) lines.push(bad + ' file(s) could not be read' + (firstErr ? ' (' + firstErr + ')' : '') + '. If the zip fails, unzip it and pick the .json files from the Keep folder.');
   await modal({ title: 'Import finished', text: lines.join(' '), buttons: [{ label: 'Done', value: true, primary: true }] });
 }
 
 /* ============ wiring ============ */
 $('#q').addEventListener('input', e => { query = e.target.value; render(); });
-$('#lbl').addEventListener('click', e => { if (e.target.id === 'lbl') history.back(); });
+$('#lbl').addEventListener('click', e => { if (e.target.id === 'lbl') closeTop(); });
 $('#btnLock').addEventListener('click', lockNow);
 $('#btnMenu').addEventListener('click', openSheet);
 $('#btnView').addEventListener('click', () => { gridView = !gridView; localStorage.setItem('vn_grid', gridView ? '1' : '0'); updateChrome(); render(); });
-$('#btnBackNotes').addEventListener('click', () => history.back());
+$('#btnBackNotes').addEventListener('click', () => closeTop());
 $('#newNote').addEventListener('click', () => openEditor(null, 'text'));
 $('#newList').addEventListener('click', () => openEditor(null, 'list'));
 
+function minimizeApp() {
+  const a = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+  if (a && a.minimizeApp) a.minimizeApp();
+}
+function onBackButton() {
+  if (!$('#pad').hidden) {                       // PIN screen
+    if (!$('#padCancel').hidden) deliver(null); else minimizeApp();
+    return;
+  }
+  if (stack.length) { closeTop(); return; }      // editor, menu, dialogs, archive
+  if (!$('#toast').hidden) $('#toast').hidden = true;
+  minimizeApp();
+}
+
 (async function init() {
+  try {
+    const a = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if (a && a.addListener) a.addListener('backButton', onBackButton);
+  } catch (e) {}
   document.querySelectorAll('[data-i]').forEach(e => e.prepend(icon(e.dataset.i)));
   $('#padIcon').append(icon('lock'));
   buildKeys(); renderDots();
