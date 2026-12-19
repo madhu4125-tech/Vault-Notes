@@ -451,6 +451,8 @@ function buildSheet() {
     })),
     row('download', 'Export notes', 'Text or JSON file', () => closeThen(exportNotes)),
     row('upload', 'Import from Google Keep', 'Takeout .zip or .json files', () => closeThen(openImport)),
+    row('upload', 'Back up to Google Drive', gdLastText(), () => closeThen(gdBackup)),
+    row('download', 'Restore from Google Drive', '', () => closeThen(gdRestore)),
     row('copy', 'Copy encrypted backup', 'Paste it somewhere safe', () => closeThen(copyBackup)),
     row('restore', 'Restore from backup', '', () => closeThen(openRestore)),
     h('p', { class: 'fine', text: 'Notes are encrypted on this phone with AES-256, using a key made from your PIN. If you forget the PIN they cannot be recovered, so keep a backup.' })
@@ -488,10 +490,13 @@ async function changePin() {
 }
 
 /* ============ backup / restore ============ */
+function backupText() {
+  const raw = localStorage.getItem('vn_data');
+  return JSON.stringify({ app: 'vault-notes', v: 1, meta: Object.assign({}, meta, { bio: false }), data: raw ? JSON.parse(raw) : null });
+}
 async function copyBackup() {
   await chain;
-  const raw = localStorage.getItem('vn_data');
-  const text = JSON.stringify({ app: 'vault-notes', v: 1, meta: Object.assign({}, meta, { bio: false }), data: raw ? JSON.parse(raw) : null });
+  const text = backupText();
   let ok = false;
   try { await navigator.clipboard.writeText(text); ok = true; }
   catch (e) {
@@ -506,21 +511,112 @@ function openRestore() {
   $('#dlgText').value = ''; $('#dlg').hidden = false;
   pushOverlay(() => { $('#dlg').hidden = true; });
 }
-async function doRestore() {
-  let obj;
-  try { obj = JSON.parse($('#dlgText').value.trim()); } catch (e) { obj = null; }
-  if (!obj || obj.app !== 'vault-notes' || !obj.meta || !obj.meta.salt || !obj.meta.verifier) { toast('That is not a valid backup'); return; }
+async function applyBackup(obj) {
+  if (!obj || obj.app !== 'vault-notes' || !obj.meta || !obj.meta.salt || !obj.meta.verifier) { toast('That is not a valid backup'); return false; }
   await chain;
   obj.meta.bio = false;
   try { const nb = NB(); if (nb) await nb.deleteCredentials({ server: BIO_SERVER }); } catch (e) {}
   localStorage.setItem('vn_meta', JSON.stringify(obj.meta));
   if (obj.data) localStorage.setItem('vn_data', JSON.stringify(obj.data)); else localStorage.removeItem('vn_data');
   meta = obj.meta;
+  return true;
+}
+async function doRestore() {
+  let obj;
+  try { obj = JSON.parse($('#dlgText').value.trim()); } catch (e) { obj = null; }
+  if (!(await applyBackup(obj))) return;
   closeTop();
   setTimeout(() => { lockNow(); }, 80);
 }
 $('#dlgCancel').addEventListener('click', () => closeTop());
 $('#dlgOk').addEventListener('click', doRestore);
+
+/* ============ Google Drive backup (hidden app folder, same encrypted backup text) ============ */
+const GD_WEB_CLIENT = '384177795485-s28gfbugf3jkbp3stlegq4c23fb1qcgk.apps.googleusercontent.com';
+const GD_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+const GD_NAME = 'vault-notes-backup.json';
+const GA = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.GoogleAuth) || null;
+let gdReady = false;
+function gdLastText() {
+  const t = +localStorage.getItem('vn_gdlast') || 0;
+  return t ? 'Last backup: ' + new Date(t).toLocaleString() : 'Encrypted copy in your Google Drive';
+}
+async function gdToken() {
+  const ga = GA();
+  if (!ga) throw new Error('Google sign-in is not available in this build');
+  if (!gdReady) { await ga.initialize({ clientId: GD_WEB_CLIENT, scopes: [GD_SCOPE], grantOfflineAccess: false }); gdReady = true; }
+  const u = await ga.signIn();
+  const t = u && u.authentication && u.authentication.accessToken;
+  if (!t) throw new Error('Google did not give access');
+  return t;
+}
+async function gdCall(tok, url, opts) {
+  const r = await fetch(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + tok }, (opts && opts.headers) || {}) }));
+  if (!r.ok) { const e = new Error('Drive error ' + r.status); e.status = r.status; throw e; }
+  return r;
+}
+async function gdFind(tok) {
+  const q = encodeURIComponent("name='" + GD_NAME + "' and trashed=false");
+  const r = await gdCall(tok, 'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&orderBy=modifiedTime%20desc&fields=files(id,modifiedTime)&q=' + q);
+  const j = await r.json();
+  return (j.files && j.files[0]) || null;
+}
+async function gdPut(tok, id, text) {
+  if (id) {
+    await gdCall(tok, 'https://www.googleapis.com/upload/drive/v3/files/' + id + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: text });
+    return;
+  }
+  const bd = 'vnbd' + uid();
+  const body = '--' + bd + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
+    JSON.stringify({ name: GD_NAME, parents: ['appDataFolder'] }) +
+    '\r\n--' + bd + '\r\nContent-Type: application/json\r\n\r\n' + text + '\r\n--' + bd + '--';
+  await gdCall(tok, 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + bd }, body });
+}
+function gdErr(e) {
+  const m = String((e && (e.message || e.error || e.code)) || e || '');
+  if (/cancel|12501|closed/i.test(m)) return 'Sign-in cancelled';
+  if (e && (e.status === 401 || e.status === 403)) return 'Google Drive refused access. It can take a few hours after setup.';
+  if (/Failed to fetch|NetworkError|network/i.test(m)) return 'Could not reach Google Drive. Check your connection.';
+  return 'Google Drive: ' + m.slice(0, 80);
+}
+async function gdAskPin(sub) {
+  const p = await askPin('Enter your PIN', sub, { cancel: true });
+  hidePad();
+  if (p === null) return false;
+  if (p !== pin) { toast('That PIN is not right'); return false; }
+  return true;
+}
+async function gdBackup() {
+  if (!(await gdAskPin('Confirm to back up to Google Drive.'))) return;
+  toast('Backing up to Google Drive…');
+  try {
+    await chain;
+    const text = backupText();
+    const tok = await gdToken();
+    const f = await gdFind(tok);
+    await gdPut(tok, f && f.id, text);
+    localStorage.setItem('vn_gdlast', String(Date.now()));
+    toast('Backed up to Google Drive');
+  } catch (e) { toast(gdErr(e)); }
+}
+async function gdRestore() {
+  if (!(await gdAskPin('Confirm to restore from Google Drive.'))) return;
+  try {
+    const tok = await gdToken();
+    const f = await gdFind(tok);
+    if (!f) { toast('No backup found in Google Drive'); return; }
+    const ok = await modal({
+      title: 'Restore from Google Drive?',
+      text: 'Backup from ' + new Date(f.modifiedTime).toLocaleString() + '. This replaces every note on this phone with that backup, and you will need the PIN that was in use when it was made.',
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Restore', value: true, primary: true }]
+    });
+    if (!ok) return;
+    const r = await gdCall(tok, 'https://www.googleapis.com/drive/v3/files/' + f.id + '?alt=media');
+    let obj; try { obj = JSON.parse(await r.text()); } catch (e) { obj = null; }
+    if (!(await applyBackup(obj))) return;
+    setTimeout(() => { lockNow(); }, 80);
+  } catch (e) { toast(gdErr(e)); }
+}
 
 /* ============ labels ============ */
 const cleanLabel = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 40);

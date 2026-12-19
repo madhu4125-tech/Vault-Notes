@@ -28,6 +28,16 @@ jobs:
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
 
+      - name: Add Google client ID resource
+        run: |
+          mkdir -p android/app/src/main/res/values
+          cat > android/app/src/main/res/values/server_client_id.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="server_client_id">384177795485-s28gfbugf3jkbp3stlegq4c23fb1qcgk.apps.googleusercontent.com</string>
+          </resources>
+          XML
+
       - name: Generate app icons
         run: |
           npm install --no-save @capacitor/assets
