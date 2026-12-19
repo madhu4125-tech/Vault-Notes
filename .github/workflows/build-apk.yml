@@ -54,13 +54,39 @@ jobs:
           }
           JAVA
 
-      - name: Build debug APK
+      - name: Configure fixed signing key
+        env:
+          KS_PASS: 3a94d088c53cc112c672f45d
+        run: |
+          cp vault-notes.keystore android/app/vault-notes.keystore
+          cat >> android/app/build.gradle <<GRADLE
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file("vault-notes.keystore")
+                      storePassword "$KS_PASS"
+                      keyAlias "vaultnotes"
+                      keyPassword "$KS_PASS"
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          GRADLE
+          echo "Signing key SHA-1 (use this in Google Cloud):"
+          keytool -list -v -keystore vault-notes.keystore -storepass "$KS_PASS" | grep -E "SHA1|SHA256"
+
+      - name: Build signed release APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
       - uses: actions/upload-artifact@v4
         with:
           name: vault-notes-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
