@@ -2,6 +2,13 @@
 
 All notable changes to Vault Notes are documented here.
 
+## [1.2.0] - 2026-12-30
+
+### Added
+- Native Android `ApkInstallerPlugin` (registered in `MainActivity.java`) using `FileProvider` + `ACTION_VIEW` (`application/vnd.android.package-archive`) to launch the Android package installer directly after downloading and verifying SHA-256 — matching `SMART-SMS-Plus` (no file manager or share sheet).
+- Added `android.permission.REQUEST_INSTALL_PACKAGES` to `AndroidManifest.xml` in CI, with automatic handling for Android 8+'s "Install unknown apps" setting prompt.
+- Renamed the updater action button from **Download APK** to **Update now**.
+
 ## [1.1.2] - 2026-12-30
 
 ### Security

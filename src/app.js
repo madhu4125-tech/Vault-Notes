@@ -6,7 +6,7 @@ const BIO_SERVER = 'com.madhu.vaultnotes';
 const PIN_LEN = 6;
 const KDF_ITER = 200000;
 const NB = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NativeBiometric) || null;
-const BUILD = Object.assign({ version: '1.1.2', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
+const BUILD = Object.assign({ version: '1.2.0', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
 const RELEASES_URL = 'https://github.com/' + BUILD.repo + '/releases/latest';
 
 /* ============ tiny helpers ============ */
@@ -1040,6 +1040,11 @@ async function downloadReleaseApk(apk) {
           }
         }
       }
+      if (pl.ApkInstaller && pl.ApkInstaller.installApk) {
+        const inst = await pl.ApkInstaller.installApk({ fileName: name });
+        if (inst && inst.status === 'permission_required') return 'permission_required';
+        return 'launched';
+      }
       let fileUrl = dl && dl.path;
       if (fileUrl && !/^(file|content):\/\//i.test(fileUrl) && pl.Filesystem.getUri) {
         const u = await pl.Filesystem.getUri({ path: name, directory: 'CACHE' });
@@ -1064,7 +1069,7 @@ async function downloadReleaseApk(apk) {
 }
 async function openUpdates() {
   const statusEl = h('p', { class: 'upd-status', text: 'Current build: v' + BUILD.version + ' (' + (BUILD.commit || 'dev') + ')' });
-  const dlBtn = h('button', { class: 'btn p', text: 'Download APK', hidden: '' });
+  const dlBtn = h('button', { class: 'btn p', text: 'Update now', hidden: '' });
   const checkBtn = h('button', { class: 'btn p', text: 'Check now' });
   let latest = null;
   let busy = false;
@@ -1100,10 +1105,12 @@ async function openUpdates() {
   dlBtn.addEventListener('click', async () => {
     if (busy || !latest || !latest.apk) return;
     busy = true;
-    setStatus('Downloading and verifying APK…');
+    setStatus('Downloading and verifying update…');
     try {
       const res = await downloadReleaseApk(latest.apk);
-      if (res === 'shared') setStatus('APK verified. Open it from the share sheet to install.', 'ok');
+      if (res === 'launched') setStatus('Update verified. Confirm "Update" in the Android installer prompt.', 'ok');
+      else if (res === 'permission_required') setStatus('Allow "Install unknown apps" for Vault Notes, then tap Update now again.', 'ok');
+      else if (res === 'shared') setStatus('APK verified. Open it from the share sheet to install.', 'ok');
       else if (res === 'browser') setStatus('Opening APK download in your browser…', 'ok');
       else setStatus('APK downloaded and verified.', 'ok');
     } catch (e) {
