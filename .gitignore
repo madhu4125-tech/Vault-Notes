@@ -1,0 +1,17 @@
+# Keystores and signing secrets
+*.keystore
+*.jks
+keystore.properties
+
+# Build outputs and generated platforms
+*.apk
+*.aab
+android/
+ios/
+
+# Dependencies
+node_modules/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
