@@ -5,19 +5,22 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -58,7 +61,7 @@ jobs:
 
       - name: Generate app icons
         run: |
-          npm install --no-save @capacitor/assets
+          npm install --no-save @capacitor/assets@4.0.0
           npx capacitor-assets generate --android --assetPath assets || echo "Icon generation skipped"
 
       - name: Block screenshots and hide app preview in recents
@@ -127,21 +130,41 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease
 
+      - name: Stage release files
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk vault-notes.apk
+
+      - name: Upload built files for publish job
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundle
+          path: |
+            vault-notes.apk
+            version.json
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-bundle
+
       - name: Publish APK to latest GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="$(node -p "require('./package.json').version")"
-          cp android/app/build/outputs/apk/release/app-release.apk vault-notes.apk
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f latest "$GITHUB_SHA"
-          git push origin latest --force
-          SHORT_SHA="${GITHUB_SHA::7}"
+          VERSION="$(node -p "require('./version.json').version")"
+          SHORT_SHA="$(node -p "require('./version.json').commit")"
           NOTES="Vault Notes v${VERSION} (commit ${SHORT_SHA}, built $(date -u +%Y-%m-%d))."
-          if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest --title "Vault Notes v${VERSION} (latest)" --notes "$NOTES" --latest
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 \
+            || gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/latest" -f sha="$GITHUB_SHA" >/dev/null
+          if gh release view latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit latest -R "$GITHUB_REPOSITORY" --title "Vault Notes v${VERSION} (latest)" --notes "$NOTES" --latest
           else
-            gh release create latest --target "$GITHUB_SHA" --title "Vault Notes v${VERSION} (latest)" --notes "$NOTES" --latest
+            gh release create latest -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vault Notes v${VERSION} (latest)" --notes "$NOTES" --latest
           fi
-          gh release upload latest vault-notes.apk version.json --clobber
+          gh release upload latest vault-notes.apk version.json -R "$GITHUB_REPOSITORY" --clobber

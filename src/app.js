@@ -6,7 +6,7 @@ const BIO_SERVER = 'com.madhu.vaultnotes';
 const PIN_LEN = 6;
 const KDF_ITER = 200000;
 const NB = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NativeBiometric) || null;
-const BUILD = Object.assign({ version: '1.0.0', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
+const BUILD = Object.assign({ version: '1.1.2', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
 const RELEASES_URL = 'https://github.com/' + BUILD.repo + '/releases/latest';
 
 /* ============ tiny helpers ============ */
@@ -235,8 +235,11 @@ async function tryPin(p) {
     try { const d = JSON.parse(await open(k, JSON.parse(raw))); list = d.notes || []; lbls = d.labels || []; sets = d.settings && typeof d.settings === 'object' ? d.settings : {}; }
     catch (e) { throw new Error('unreadable'); }
   }
+  const hadTok = Object.prototype.hasOwnProperty.call(sets, 'ghToken');
+  if (hadTok) delete sets.ghToken;
   list.forEach(n => { n.labels = n.labels || []; n.labels.forEach(l => { if (!lbls.includes(l)) lbls.push(l); }); });
   key = k; notes = list; labels = lbls; settings = sets; sortLabels();
+  if (hadTok) persist();
   return true;
 }
 async function setupFlow() {
@@ -298,7 +301,7 @@ document.addEventListener('visibilitychange', () => {
     hiddenAt = Date.now();
     if (wait === 0 && !pickerOpen) lockNow();
   } else {
-    if (pickerOpen) { hiddenAt = 0; setTimeout(() => { pickerOpen = false; }, 4000); return; }
+    if (pickerOpen) { hiddenAt = 0; setTimeout(() => { pickerOpen = false; }, 1000); return; }
     if (hiddenAt && (Date.now() - hiddenAt) / 1000 >= wait) lockNow();
   }
 });
@@ -550,14 +553,22 @@ function openRestore() {
   $('#dlgText').value = ''; $('#dlg').hidden = false;
   pushOverlay(() => { $('#dlg').hidden = true; });
 }
+function isValidBox(b) {
+  return !!b && typeof b === 'object' && typeof b.iv === 'string' && b.iv.length > 0 && typeof b.ct === 'string' && b.ct.length > 0;
+}
 async function applyBackup(obj) {
-  if (!obj || obj.app !== 'vault-notes' || !obj.meta || !obj.meta.salt || !obj.meta.verifier) { toast('That is not a valid backup'); return false; }
+  const m = obj && obj.meta;
+  const valid = obj && typeof obj === 'object' && obj.app === 'vault-notes' &&
+    m && typeof m === 'object' && typeof m.salt === 'string' && m.salt.length >= 16 &&
+    Number.isInteger(m.iter) && m.iter >= 100000 && m.iter <= 1000000 &&
+    isValidBox(m.verifier) && (obj.data == null || isValidBox(obj.data));
+  if (!valid) { toast('That is not a valid backup'); return false; }
   await chain;
-  obj.meta.bio = false;
+  m.bio = false;
   try { const nb = NB(); if (nb) await nb.deleteCredentials({ server: BIO_SERVER }); } catch (e) {}
-  localStorage.setItem('vn_meta', JSON.stringify(obj.meta));
+  localStorage.setItem('vn_meta', JSON.stringify(m));
   if (obj.data) localStorage.setItem('vn_data', JSON.stringify(obj.data)); else localStorage.removeItem('vn_data');
-  meta = obj.meta;
+  meta = m;
   return true;
 }
 async function doRestore() {
@@ -842,7 +853,7 @@ function fromOwn(o) {
     color: Math.min(7, Math.max(0, +o.color || 0)), pinned: !!o.pinned, archived: !!o.archived,
     labels: Array.isArray(o.labels) ? o.labels.map(cleanLabel).filter(Boolean) : [], updated: +o.updated || Date.now() };
 }
-const dupKey = n => [n.type, n.title.trim(), n.body.trim(), n.items.map(i => i.t.trim()).join('\n')].join('\u0001');
+const dupKey = n => [n.type, n.title.trim(), n.body.trim(), n.items.map(i => (i.done ? '1:' : '0:') + i.t.trim()).join('\n')].join('\u0001');
 
 // Zip reader: reads only the directory and the .json entries, so big Takeout zips (with photos) are fine
 async function readZip(file) {
@@ -958,7 +969,7 @@ async function openAbout() {
       kv('Notes', activeCount + ' active · ' + archivedCount + ' archived'),
       kv('Labels', String(labels.length)),
       kv('Last Drive backup', lastBackup ? new Date(lastBackup).toLocaleString() : 'Never'),
-      kv('Encryption', 'AES-256-GCM · PBKDF2 (' + ((meta && meta.iter) || 200000).toLocaleString() + ')'),
+      kv('Encryption', 'AES-256-GCM · PBKDF2 (' + ((meta && meta.iter) || KDF_ITER).toLocaleString() + ')'),
       kv('Screen capture', 'Blocked on Android (FLAG_SECURE)')
     )
   );
@@ -979,12 +990,18 @@ async function fetchWithTimeout(url, opts, ms) {
   try { return await fetch(url, Object.assign({}, opts, { signal: ac.signal })); }
   finally { clearTimeout(timer); }
 }
-async function ghReleaseInfo(token) {
-  const headers = { Accept: 'application/vnd.github+json' };
-  if (token) headers.Authorization = 'Bearer ' + token;
-  const r = await fetchWithTimeout('https://api.github.com/repos/' + BUILD.repo + '/releases/tags/latest', { headers }, 15000);
-  if (r.status === 401 || r.status === 403) throw new Error('GitHub refused the token. Check that it has Contents: Read-only access to Vault-Notes.');
-  if (r.status === 404) throw new Error(token ? 'No "latest" release found, or the token lacks access to this private repo.' : 'This repo is private. Add a read-only GitHub token below, or open Releases in your browser.');
+async function sha256Hex(bytes) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let out = '';
+  for (let i = 0; i < digest.length; i++) out += digest[i].toString(16).padStart(2, '0');
+  return out;
+}
+async function ghReleaseInfo() {
+  const r = await fetchWithTimeout('https://api.github.com/repos/' + BUILD.repo + '/releases/tags/latest', {
+    headers: { Accept: 'application/vnd.github+json' }
+  }, 15000);
+  if (r.status === 403 || r.status === 429) throw new Error('GitHub rate limit reached. Try again later or open Releases in your browser.');
+  if (r.status === 404) throw new Error('No "latest" release was found.');
   if (!r.ok) throw new Error('GitHub returned HTTP ' + r.status);
   const rel = await r.json();
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
@@ -1002,19 +1019,27 @@ async function ghReleaseInfo(token) {
   }
   return { apk, commit: remoteCommit, builtAt: remoteBuiltAt, version: remoteVersion, url: rel.html_url || RELEASES_URL };
 }
-async function downloadReleaseApk(apk, token) {
+async function downloadReleaseApk(apk) {
   const pl = (window.Capacitor && window.Capacitor.Plugins) || {};
   const directUrl = apk.browser_download_url || apk.url;
-  const useApiUrl = !!(token && apk.url);
-  const url = useApiUrl ? apk.url : directUrl;
-  const headers = useApiUrl ? { Accept: 'application/octet-stream', Authorization: 'Bearer ' + token } : {};
+  const expectedSha = typeof apk.digest === 'string' && /^sha256:[0-9a-f]{64}$/i.test(apk.digest) ? apk.digest.slice(7).toLowerCase() : '';
 
   if (pl.Filesystem && pl.Filesystem.downloadFile) {
     const name = 'vault-notes-update.apk';
     const list = JSON.parse(localStorage.getItem('vn_exports') || '[]');
     if (!list.includes(name)) { list.push(name); localStorage.setItem('vn_exports', JSON.stringify(list)); }
     try {
-      const dl = await pl.Filesystem.downloadFile({ url, path: name, directory: 'CACHE', headers });
+      const dl = await pl.Filesystem.downloadFile({ url: directUrl, path: name, directory: 'CACHE' });
+      if (expectedSha && pl.Filesystem.readFile) {
+        const read = await pl.Filesystem.readFile({ path: name, directory: 'CACHE' });
+        if (read && typeof read.data === 'string') {
+          const gotSha = await sha256Hex(unb64(read.data));
+          if (gotSha !== expectedSha) {
+            try { await pl.Filesystem.deleteFile({ path: name, directory: 'CACHE' }); } catch (_) {}
+            throw new Error('Downloaded APK failed SHA-256 verification. Please try again.');
+          }
+        }
+      }
       let fileUrl = dl && dl.path;
       if (fileUrl && !/^(file|content):\/\//i.test(fileUrl) && pl.Filesystem.getUri) {
         const u = await pl.Filesystem.getUri({ path: name, directory: 'CACHE' });
@@ -1026,6 +1051,7 @@ async function downloadReleaseApk(apk, token) {
       }
       return 'downloaded';
     } catch (e) {
+      if (e && /SHA-256/i.test(e.message || '')) throw e;
       if (directUrl) {
         window.open(directUrl, '_blank', 'noopener');
         return 'browser';
@@ -1037,15 +1063,9 @@ async function downloadReleaseApk(apk, token) {
   return 'browser';
 }
 async function openUpdates() {
-  const currentTok = (settings && settings.ghToken) || '';
   const statusEl = h('p', { class: 'upd-status', text: 'Current build: v' + BUILD.version + ' (' + (BUILD.commit || 'dev') + ')' });
-  const tokInp = h('input', { type: 'password', placeholder: currentTok ? 'Token saved (paste to replace)' : 'Fine-grained GitHub token (optional)', autocomplete: 'off', 'aria-label': 'GitHub read-only token' });
-  const infoBox = h('div');
   const dlBtn = h('button', { class: 'btn p', text: 'Download APK', hidden: '' });
   const checkBtn = h('button', { class: 'btn p', text: 'Check now' });
-  const saveTokBtn = h('button', { class: 'btn', text: 'Save token' });
-  const clearTokBtn = h('button', { class: 'btn d', text: 'Remove token' });
-  clearTokBtn.hidden = !currentTok;
   let latest = null;
   let busy = false;
 
@@ -1055,11 +1075,10 @@ async function openUpdates() {
   };
   const runCheck = async () => {
     if (busy) return;
-    busy = true; dlBtn.hidden = true; infoBox.replaceChildren();
+    busy = true; dlBtn.hidden = true;
     setStatus('Checking GitHub Releases…');
     try {
-      const tok = tokInp.value.trim() || ((settings && settings.ghToken) || '');
-      latest = await ghReleaseInfo(tok);
+      latest = await ghReleaseInfo();
       const localC = (BUILD.commit || '').slice(0, 7);
       const remoteC = (latest.commit || '').slice(0, 7);
       if (remoteC && localC && localC !== 'dev' && remoteC === localC) {
@@ -1078,37 +1097,15 @@ async function openUpdates() {
   };
 
   checkBtn.addEventListener('click', runCheck);
-  saveTokBtn.addEventListener('click', async () => {
-    const val = tokInp.value.trim();
-    if (!val) { toast('Paste a token first'); return; }
-    settings = Object.assign({}, settings, { ghToken: val });
-    await persist();
-    tokInp.value = '';
-    tokInp.placeholder = 'Token saved (paste to replace)';
-    clearTokBtn.hidden = false;
-    toast('Token saved encrypted in your vault');
-    runCheck();
-  });
-  clearTokBtn.addEventListener('click', async () => {
-    settings = Object.assign({}, settings);
-    delete settings.ghToken;
-    await persist();
-    tokInp.value = '';
-    tokInp.placeholder = 'Fine-grained GitHub token (optional)';
-    clearTokBtn.hidden = true;
-    latest = null; dlBtn.hidden = true;
-    setStatus('Token removed. Open Releases in your browser or add a new token.');
-  });
   dlBtn.addEventListener('click', async () => {
     if (busy || !latest || !latest.apk) return;
     busy = true;
-    setStatus('Downloading APK…');
+    setStatus('Downloading and verifying APK…');
     try {
-      const tok = tokInp.value.trim() || ((settings && settings.ghToken) || '');
-      const res = await downloadReleaseApk(latest.apk, tok);
-      if (res === 'shared') setStatus('APK saved. Open it from the share sheet to install.', 'ok');
+      const res = await downloadReleaseApk(latest.apk);
+      if (res === 'shared') setStatus('APK verified. Open it from the share sheet to install.', 'ok');
       else if (res === 'browser') setStatus('Opening APK download in your browser…', 'ok');
-      else setStatus('APK downloaded.', 'ok');
+      else setStatus('APK downloaded and verified.', 'ok');
     } catch (e) {
       setStatus(e && e.message ? e.message : 'Could not download APK.', 'err');
     } finally { busy = false; }
@@ -1116,11 +1113,7 @@ async function openUpdates() {
 
   const body = h('div', {},
     statusEl,
-    infoBox,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px' }, checkBtn, dlBtn),
-    h('label', { class: 'upd-tok-lbl', text: 'Optional GitHub token (only needed for private forks or higher rate limits). Stored encrypted in your vault.' }),
-    tokInp,
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, saveTokBtn, clearTokBtn)
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, checkBtn, dlBtn)
   );
   const act = await modal({
     title: 'App updates',

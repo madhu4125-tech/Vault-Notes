@@ -2,6 +2,21 @@
 
 All notable changes to Vault Notes are documented here.
 
+## [1.1.2] - 2026-12-30
+
+### Security
+- Removed the GitHub token save UI and `settings.ghToken` logic (no longer needed for public Releases); any legacy saved token is automatically purged from the vault on unlock.
+- Added SHA-256 integrity verification (`crypto.subtle.digest`) for downloaded APKs using the `digest` field from GitHub's Releases API.
+- Hardened `applyBackup()` to strictly validate `meta.salt`, `meta.iter` bounds (`100,000`–`1,000,000`), `meta.verifier`, and `data` ciphertext objects before overwriting live vault data.
+- Split CI into least-privilege `build` (`contents: read`) and `publish` (`contents: write`) jobs, pinned `@capacitor/assets@4.0.0`, and upgraded GitHub Actions to Node 24-ready versions (`checkout@v7`, `setup-node@v7`, `setup-java@v6`, `upload-artifact@v7`, `download-artifact@v8`).
+- Tightened the post-file-picker `pickerOpen` auto-lock reset timeout from 4s to 1s.
+
+### Fixed & Accessibility
+- Removed `user-scalable=no` from the viewport meta tag so pinch-to-zoom works.
+- Included checklist `done` states in `dupKey()` during import deduplication.
+- Replaced hardcoded `200000` in `openAbout()` with `KDF_ITER`.
+- Updated release error copy for public repositories.
+
 ## [1.1.1] - 2026-12-30
 
 ### Fixed
