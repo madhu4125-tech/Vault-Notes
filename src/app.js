@@ -4,6 +4,7 @@
 const $ = s => document.querySelector(s);
 const BIO_SERVER = 'com.madhu.vaultnotes';
 const PIN_LEN = 6;
+const KDF_ITER = 200000;
 const NB = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NativeBiometric) || null;
 const BUILD = Object.assign({ version: '1.0.0', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
 const RELEASES_URL = 'https://github.com/' + BUILD.repo + '/releases/latest';
@@ -75,7 +76,7 @@ async function open(k, box) {
 
 /* ============ state ============ */
 let meta = JSON.parse(localStorage.getItem('vn_meta') || 'null');
-let key = null, pin = '', notes = [], labels = [], settings = {}, activeLabel = null;
+let key = null, notes = [], labels = [], settings = {}, activeLabel = null;
 let view = 'notes', query = '';
 let gridView = localStorage.getItem('vn_grid') !== '0';
 let bioAvail = false;
@@ -88,7 +89,10 @@ function persist() {
   const k = key, snap = JSON.stringify({ notes, labels, settings });   // snapshot now, so locking can't write an empty list
   chain = chain.then(async () => {
     localStorage.setItem('vn_data', JSON.stringify(await seal(k, snap)));
-  }).catch(e => console.error(e));
+  }).catch(e => {
+    console.error(e);
+    toast('Could not save changes — storage may be full. Export a backup.');
+  });
   return chain;
 }
 
@@ -170,9 +174,11 @@ async function toggleBio() {
     meta.bio = false; saveMeta(); toast('Fingerprint unlock turned off'); return;
   }
   if (!nb || !bioAvail) { toast('Set up a fingerprint or face unlock in your phone settings first'); return; }
+  const p = await confirmCurrentPin('Confirm your PIN to turn on fingerprint unlock.');
+  if (!p) return;
   try {
     await nb.verifyIdentity({ reason: 'Confirm to turn on fingerprint unlock', title: 'Turn on fingerprint unlock', subtitle: '', description: '' });
-    await nb.setCredentials({ username: 'vault', password: pin, server: BIO_SERVER });
+    await nb.setCredentials({ username: 'vault', password: p, server: BIO_SERVER });
     meta.bio = true; saveMeta(); toast('Fingerprint unlock turned on');
   } catch (e) { toast('Could not turn on fingerprint unlock'); }
 }
@@ -184,11 +190,37 @@ function registerFail() {
   localStorage.setItem('vn_fail', n);
   if (n >= 5) localStorage.setItem('vn_until', Date.now() + Math.min(900, 30 * Math.pow(2, n - 5)) * 1000);
 }
+function isWeakPin(p) {
+  return /^(\d)\1+$/.test(p) || p === '123456' || p === '654321' || p === '012345' || p === '123123';
+}
+async function verifyCurrentPin(p) {
+  if (!meta) return false;
+  try {
+    const k = await deriveKey(p, unb64(meta.salt), meta.iter);
+    return (await open(k, meta.verifier)) === 'ok';
+  } catch (e) { return false; }
+}
+async function confirmCurrentPin(sub) {
+  const left = lockLeft();
+  if (left > 0) { toast('Too many wrong PINs. Try again in ' + left + ' seconds.'); return null; }
+  const p = await askPin('Confirm your PIN', sub, { cancel: true });
+  hidePad();
+  if (p === null) return null;
+  if (lockLeft() > 0) { toast('Too many wrong PINs. Try again in ' + lockLeft() + ' seconds.'); return null; }
+  if (!(await verifyCurrentPin(p))) {
+    registerFail();
+    const l2 = lockLeft();
+    toast(l2 > 0 ? 'Too many wrong PINs. Try again in ' + l2 + ' seconds.' : 'That PIN is not right');
+    return null;
+  }
+  localStorage.removeItem('vn_fail'); localStorage.removeItem('vn_until');
+  return p;
+}
 async function createVault(p) {
-  const salt = crypto.getRandomValues(new Uint8Array(16)), iter = 200000;
-  const k = await deriveKey(p, salt, iter);
-  meta = { v: 1, salt: b64(salt), iter, verifier: await seal(k, 'ok'), bio: false, autolock: 0 };
-  saveMeta(); key = k; pin = p; notes = []; labels = []; settings = {};
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const k = await deriveKey(p, salt, KDF_ITER);
+  meta = { v: 1, salt: b64(salt), iter: KDF_ITER, verifier: await seal(k, 'ok'), bio: false, autolock: 0 };
+  saveMeta(); key = k; notes = []; labels = []; settings = {};
   await persist();
 }
 async function tryPin(p) {
@@ -204,13 +236,14 @@ async function tryPin(p) {
     catch (e) { throw new Error('unreadable'); }
   }
   list.forEach(n => { n.labels = n.labels || []; n.labels.forEach(l => { if (!lbls.includes(l)) lbls.push(l); }); });
-  key = k; pin = p; notes = list; labels = lbls; settings = sets; sortLabels();
+  key = k; notes = list; labels = lbls; settings = sets; sortLabels();
   return true;
 }
 async function setupFlow() {
   let note = 'Choose 6 digits. You need it each time you open the app, and it cannot be recovered if you forget it.', err = false;
   for (;;) {
     const a = await askPin('Create a PIN', note, { err });
+    if (isWeakPin(a)) { note = 'That PIN is too easy to guess. Choose a less common PIN.'; err = true; continue; }
     const b = await askPin('Confirm your PIN', 'Enter the same 6 digits again.');
     if (a !== b) { note = 'The PINs did not match. Try again.'; err = true; continue; }
     $('#padSub').textContent = 'Securing your notes…';
@@ -252,7 +285,7 @@ function showApp() {
 function lockNow() {
   if (!key) return;
   while (stack.length) { try { stack.pop()(); } catch (e) {} }   // saves an open editor first
-  key = null; pin = ''; notes = []; labels = []; settings = {}; activeLabel = null; ed = null;
+  key = null; notes = []; labels = []; settings = {}; activeLabel = null; ed = null;
   ['#editor', '#sheet', '#dlg', '#lbl', '#modal'].forEach(s => { $(s).hidden = true; });
   $('#app').hidden = true; $('#list').replaceChildren(); $('#q').value = ''; query = '';
   unlockFlow();
@@ -471,25 +504,25 @@ function openSheet() {
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeTop(); });
 
 async function changePin() {
-  const old = await askPin('Current PIN', '', { cancel: true });
-  if (old === null) { hidePad(); return; }
-  if (old !== pin) { hidePad(); toast('That PIN is not right'); return; }
+  const old = await confirmCurrentPin('Enter your current PIN.');
+  if (!old) return;
   let note = 'Choose 6 new digits.', err = false;
   for (;;) {
     const a = await askPin('New PIN', note, { cancel: true, err });
     if (a === null) { hidePad(); return; }
+    if (isWeakPin(a)) { note = 'That PIN is too easy to guess. Choose a less common PIN.'; err = true; continue; }
     const b = await askPin('Confirm new PIN', 'Enter the same 6 digits again.', { cancel: true });
     if (b === null) { hidePad(); return; }
     if (a !== b) { note = 'The PINs did not match. Try again.'; err = true; continue; }
     $('#padSub').textContent = 'Securing your notes…';
-    const salt = crypto.getRandomValues(new Uint8Array(16)), iter = 200000;
-    const k2 = await deriveKey(a, salt, iter);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const k2 = await deriveKey(a, salt, KDF_ITER);
     const verifier = await seal(k2, 'ok');
     const box = await seal(k2, JSON.stringify({ notes, labels, settings }));
     await chain;
     localStorage.setItem('vn_data', JSON.stringify(box));
-    meta = Object.assign(meta, { salt: b64(salt), iter, verifier });
-    saveMeta(); key = k2; pin = a;
+    meta = Object.assign(meta, { salt: b64(salt), iter: KDF_ITER, verifier });
+    saveMeta(); key = k2;
     if (meta.bio) { try { await NB().setCredentials({ username: 'vault', password: a, server: BIO_SERVER }); } catch (e) { meta.bio = false; saveMeta(); } }
     hidePad(); toast('PIN changed'); return;
   }
@@ -532,7 +565,7 @@ async function doRestore() {
   try { obj = JSON.parse($('#dlgText').value.trim()); } catch (e) { obj = null; }
   if (!(await applyBackup(obj))) return;
   closeTop();
-  setTimeout(() => { lockNow(); }, 80);
+  lockNow();
 }
 $('#dlgCancel').addEventListener('click', () => closeTop());
 $('#dlgOk').addEventListener('click', doRestore);
@@ -543,6 +576,7 @@ const GD_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const GD_NAME = 'vault-notes-backup.json';
 const GA = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.GoogleAuth) || null;
 let gdReady = false;
+let gdBusy = false;
 function gdLastText() {
   const t = +localStorage.getItem('vn_gdlast') || 0;
   return t ? 'Last backup: ' + new Date(t).toLocaleString() : 'Encrypted copy in your Google Drive';
@@ -557,7 +591,7 @@ async function gdToken() {
   return t;
 }
 async function gdCall(tok, url, opts) {
-  const r = await fetch(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + tok }, (opts && opts.headers) || {}) }));
+  const r = await fetchWithTimeout(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + tok }, (opts && opts.headers) || {}) }), 30000);
   if (!r.ok) { const e = new Error('Drive error ' + r.status); e.status = r.status; throw e; }
   return r;
 }
@@ -586,14 +620,12 @@ function gdErr(e) {
   return 'Google Drive: ' + m.slice(0, 80);
 }
 async function gdAskPin(sub) {
-  const p = await askPin('Enter your PIN', sub, { cancel: true });
-  hidePad();
-  if (p === null) return false;
-  if (p !== pin) { toast('That PIN is not right'); return false; }
-  return true;
+  return !!(await confirmCurrentPin(sub));
 }
 async function gdBackup() {
+  if (gdBusy) { toast('Google Drive operation already in progress'); return; }
   if (!(await gdAskPin('Confirm to back up to Google Drive.'))) return;
+  gdBusy = true;
   toast('Backing up to Google Drive…');
   try {
     await chain;
@@ -604,9 +636,12 @@ async function gdBackup() {
     localStorage.setItem('vn_gdlast', String(Date.now()));
     toast('Backed up to Google Drive');
   } catch (e) { toast(gdErr(e)); }
+  finally { gdBusy = false; }
 }
 async function gdRestore() {
+  if (gdBusy) { toast('Google Drive operation already in progress'); return; }
   if (!(await gdAskPin('Confirm to restore from Google Drive.'))) return;
+  gdBusy = true;
   try {
     const tok = await gdToken();
     const f = await gdFind(tok);
@@ -620,8 +655,9 @@ async function gdRestore() {
     const r = await gdCall(tok, 'https://www.googleapis.com/drive/v3/files/' + f.id + '?alt=media');
     let obj; try { obj = JSON.parse(await r.text()); } catch (e) { obj = null; }
     if (!(await applyBackup(obj))) return;
-    setTimeout(() => { lockNow(); }, 80);
+    lockNow();
   } catch (e) { toast(gdErr(e)); }
+  finally { gdBusy = false; }
 }
 
 /* ============ labels ============ */
@@ -769,10 +805,7 @@ async function cleanExports() {
 }
 async function exportNotes() {
   if (!notes.length) { toast('You have no notes to export yet'); return; }
-  const p = await askPin('Confirm your PIN', 'Exported files are not encrypted, so confirm it is you.', { cancel: true });
-  hidePad();
-  if (p === null) return;
-  if (p !== pin) { toast('That PIN is not right'); return; }
+  if (!(await confirmCurrentPin('Exported files are not encrypted, so confirm it is you.'))) return;
   const fmt = await modal({
     title: 'Export ' + notes.length + (notes.length === 1 ? ' note' : ' notes'),
     text: 'The file is not encrypted. Anyone who gets it can read your notes, so store it somewhere private. Choose JSON if you want to import it back later.',
@@ -826,12 +859,14 @@ async function readZip(file) {
   const out = []; let off = 0;
   for (let i = 0; i < count; i++) {
     if (off + 46 > cd.length || dv.getUint32(off, true) !== 0x02014b50) break;
-    const method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true);
+    const method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true), usize = dv.getUint32(off + 24, true);
     const nlen = dv.getUint16(off + 28, true), xlen = dv.getUint16(off + 30, true), clen = dv.getUint16(off + 32, true);
     const lho = dv.getUint32(off + 42, true);
     const name = dec.decode(cd.subarray(off + 46, off + 46 + nlen));
     off += 46 + nlen + xlen + clen;
     if (!/\.json$/i.test(name)) continue;
+    if (csize === 0xFFFFFFFF || usize === 0xFFFFFFFF || lho === 0xFFFFFFFF) throw new Error('This zip uses ZIP64 entries. Unzip it and pick the .json files instead.');
+    if (usize > 10 * 1024 * 1024) continue;
     const head = new DataView(await file.slice(lho, lho + 30).arrayBuffer());
     const start = lho + 30 + head.getUint16(26, true) + head.getUint16(28, true);
     const data = file.slice(start, start + csize);
@@ -841,6 +876,7 @@ async function readZip(file) {
       if (typeof DecompressionStream === 'undefined') throw new Error('This phone cannot unzip here. Unzip the file and pick the .json files instead.');
       text = await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
     } else continue;
+    if (text.length > 10 * 1024 * 1024) continue;
     out.push({ name, text });
   }
   return out;

@@ -131,16 +131,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION="$(node -p "require('./package.json').version")"
           cp android/app/build/outputs/apk/release/app-release.apk vault-notes.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f latest "$GITHUB_SHA"
           git push origin latest --force
           SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES="Rolling release built from commit ${SHORT_SHA} on $(date -u +%Y-%m-%d)."
+          NOTES="Vault Notes v${VERSION} (commit ${SHORT_SHA}, built $(date -u +%Y-%m-%d))."
           if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest --title "Vault Notes (latest)" --notes "$NOTES" --latest
+            gh release edit latest --title "Vault Notes v${VERSION} (latest)" --notes "$NOTES" --latest
           else
-            gh release create latest --target "$GITHUB_SHA" --title "Vault Notes (latest)" --notes "$NOTES" --latest
+            gh release create latest --target "$GITHUB_SHA" --title "Vault Notes v${VERSION} (latest)" --notes "$NOTES" --latest
           fi
           gh release upload latest vault-notes.apk version.json --clobber
