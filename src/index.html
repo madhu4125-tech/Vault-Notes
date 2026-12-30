@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#F3EEE4">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://api.github.com https://*.githubusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none';">
+<title>Vault Notes</title>
+<style>
+  :root {
+    --bg:#F3EEE4; --surface:#FBF8F2; --ink:#231F1A; --muted:#6B6358; --line:#D9D0C1;
+    --accent:#2B3A67; --on-accent:#FFFFFF; --danger:#B3261E; --edge:rgba(60,40,10,.10);
+    --n0:#FBF8F2; --n1:#EBC4B8; --n2:#EFD9A0; --n3:#CFDDB6; --n4:#B8DAD3; --n5:#BFD0EA; --n6:#D6C8E4; --n7:#EDC6D4;
+    --font:"Avenir Next","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --serif:Georgia,"Iowan Old Style","Palatino Linotype",Palatino,serif;
+    --weave:repeating-linear-gradient(0deg,rgba(60,40,10,.022) 0 1px,transparent 1px 3px),repeating-linear-gradient(90deg,rgba(60,40,10,.022) 0 1px,transparent 1px 3px);
+    --lift:0 1px 2px rgba(60,40,10,.14),0 5px 14px rgba(60,40,10,.09);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#1C1A17; --surface:#26231F; --ink:#EDE7DC; --muted:#A39A8C; --line:#3A352E;
+      --accent:#A9B8E6; --on-accent:#1C1A17; --danger:#F2B8B5; --edge:rgba(255,255,255,.09);
+      --n0:#2A2622; --n1:#5E3328; --n2:#5C4A1A; --n3:#384A2A; --n4:#1F4A44; --n5:#2C3E66; --n6:#463760; --n7:#5E3049;
+      --weave:repeating-linear-gradient(0deg,rgba(255,255,255,.02) 0 1px,transparent 1px 3px),repeating-linear-gradient(90deg,rgba(255,255,255,.02) 0 1px,transparent 1px 3px);
+      --lift:0 1px 2px rgba(0,0,0,.5),0 5px 14px rgba(0,0,0,.35);
+    }
+  }
+  .c0{--cbg:var(--n0)} .c1{--cbg:var(--n1)} .c2{--cbg:var(--n2)} .c3{--cbg:var(--n3)}
+  .c4{--cbg:var(--n4)} .c5{--cbg:var(--n5)} .c6{--cbg:var(--n6)} .c7{--cbg:var(--n7)}
+
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  [hidden]{display:none !important}
+  html,body{height:100%;margin:0}
+  body{background-color:var(--bg);background-image:var(--weave);color:var(--ink);font-family:var(--font);font-size:16px;overflow:hidden}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+  button:focus-visible,input:focus-visible,textarea:focus-visible,.card:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  .ico{display:inline-flex;width:22px;height:22px}
+  .ico svg{width:100%;height:100%}
+
+  /* ---------- PIN pad ---------- */
+  .pad{position:fixed;inset:0;z-index:100;background-color:var(--bg);background-image:var(--weave);display:flex;align-items:center;justify-content:center;
+       padding:env(safe-area-inset-top,0px) 20px env(safe-area-inset-bottom,0px)}
+  .pad-inner{width:100%;max-width:340px;text-align:center}
+  .pad .big{width:44px;height:44px;margin:0 auto 14px;color:var(--accent)}
+  .pad .big .ico{width:44px;height:44px}
+  .pad h2{margin:0 0 6px;font-size:26px;font-family:var(--serif)}
+  #padSub{margin:0 auto 22px;min-height:40px;font-size:14px;line-height:1.4;color:var(--muted);max-width:290px}
+  #padSub.err{color:var(--danger);font-weight:600}
+  #dots{display:flex;gap:14px;justify-content:center;margin-bottom:26px}
+  .dot{width:14px;height:14px;border-radius:50%;border:2px solid var(--ink)}
+  .dot.on{background:var(--ink)}
+  #dots.shake{animation:shake .35s}
+  @keyframes shake{20%{transform:translateX(-8px)}40%{transform:translateX(8px)}60%{transform:translateX(-5px)}80%{transform:translateX(5px)}}
+  #keys{display:grid;grid-template-columns:repeat(3,72px);gap:14px;justify-content:center}
+  #keys button{height:72px;border-radius:50%;background:var(--surface);font-size:28px;font-weight:500;box-shadow:var(--lift),inset 0 0 0 1px var(--edge)}
+  #keys button:active{background:var(--line)}
+  #keys .small{font-size:13px;font-weight:600;color:var(--accent);background:none;box-shadow:none}
+  #keys .ghost{visibility:hidden}
+  #padCancel{margin-top:22px;color:var(--muted);font-weight:600;padding:10px 16px}
+
+  /* ---------- App ---------- */
+  #app{position:fixed;inset:0;display:flex;flex-direction:column}
+  .top{display:flex;gap:8px;align-items:center;padding:calc(env(safe-area-inset-top,0px) + 12px) 14px 10px}
+  .search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;background:var(--surface);border-radius:26px;padding:0 14px;height:48px;box-shadow:var(--lift),inset 0 0 0 1px var(--edge)}
+  .search .ico{color:var(--muted);flex:none}
+  .search input{flex:1;min-width:0;border:0;background:none;font:inherit;color:inherit;outline:none}
+  .round{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none}
+  .round:active{background:var(--line)}
+  .vt{display:flex;align-items:center;gap:6px;padding:0 14px 6px}
+  .vt h2{margin:0;font-size:22px;font-family:var(--serif)}
+  #list{flex:1;overflow-y:auto;padding:4px 14px calc(110px + env(safe-area-inset-bottom,0px))}
+  .grp{font-size:13px;font-weight:600;color:var(--muted);margin:12px 4px 8px}
+  .cols{column-count:2;column-gap:10px}
+  .cols.one{column-count:1}
+  @media (min-width:700px){.cols{column-count:3}.cols.one{column-count:1}}
+  .card{position:relative;break-inside:avoid;margin:0 0 10px;padding:12px 14px;border-radius:16px;background-color:var(--cbg);background-image:var(--weave);box-shadow:var(--lift),inset 0 0 0 1px var(--edge);cursor:pointer;overflow:hidden}
+  .card h3{margin:0 0 6px;font-size:17px;font-family:var(--serif);line-height:1.3;padding-right:18px;overflow-wrap:anywhere}
+  .card .bodytxt{margin:0;font-size:14px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:8;-webkit-box-orient:vertical;overflow:hidden}
+  .card .pinmark{position:absolute;top:10px;right:10px;width:16px;height:16px;color:var(--muted)}
+  .card .pinmark .ico{width:16px;height:16px}
+  .peek{list-style:none;margin:0;padding:0;font-size:14px}
+  .peek li{display:flex;gap:8px;align-items:flex-start;margin:4px 0;line-height:1.35;overflow-wrap:anywhere}
+  .peek li.done{color:var(--muted);text-decoration:line-through}
+  .peek li.more{color:var(--muted);text-decoration:none;padding-left:24px}
+  .box{flex:none;width:16px;height:16px;margin-top:2px;border-radius:4px;border:2px solid var(--muted)}
+  .box.on{background:var(--muted)}
+  .empty{text-align:center;color:var(--muted);margin:18vh auto 0;max-width:260px;line-height:1.5}
+  .empty b{display:block;color:var(--ink);font-size:20px;font-family:var(--serif);margin-bottom:6px}
+
+  .fabs{position:fixed;left:0;right:0;bottom:calc(18px + env(safe-area-inset-bottom,0px));display:flex;justify-content:center;gap:10px;pointer-events:none}
+  .fab{pointer-events:auto;display:flex;align-items:center;gap:8px;height:54px;padding:0 22px;border-radius:27px;background:var(--accent);color:var(--on-accent);font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+  .fab.alt{background:var(--surface);color:var(--ink);box-shadow:0 4px 14px rgba(0,0,0,.2),inset 0 0 0 1px var(--edge)}
+  .fab:active{transform:scale(.97)}
+
+  /* ---------- Editor ---------- */
+  .editor{position:fixed;inset:0;z-index:50;background-color:var(--cbg);background-image:var(--weave);display:flex;flex-direction:column}
+  .ed-top{display:flex;align-items:center;gap:2px;padding:calc(env(safe-area-inset-top,0px) + 8px) 8px 4px}
+  .spacer{flex:1}
+  .ed-body{flex:1;overflow-y:auto;padding:6px 18px 20px}
+  #edTitle{width:100%;border:0;background:none;outline:none;font:700 24px var(--serif);color:inherit;padding:8px 0}
+  #edText{width:100%;min-height:50vh;border:0;background:none;outline:none;resize:none;font:16px/1.55 var(--font);color:inherit;padding:6px 0}
+  #edTitle::placeholder,#edText::placeholder,.li input::placeholder{color:var(--muted)}
+  .li{display:flex;align-items:center;gap:6px}
+  .li input[type=text]{flex:1;min-width:0;border:0;background:none;outline:none;font:16px var(--font);color:inherit;padding:11px 0}
+  .li.done input[type=text]{color:var(--muted);text-decoration:line-through}
+  .chk{width:36px;height:36px;display:flex;align-items:center;justify-content:center;flex:none}
+  .chk .box{width:20px;height:20px;margin:0;display:flex;align-items:center;justify-content:center;color:var(--cbg)}
+  .chk .box .ico{width:14px;height:14px}
+  .rm{width:36px;height:36px;display:flex;align-items:center;justify-content:center;color:var(--muted);flex:none}
+  .addli{display:flex;align-items:center;gap:6px;color:var(--muted);font-weight:600;padding:8px 0}
+  .addli .chk .ico{width:20px;height:20px}
+  .ed-bottom{display:flex;align-items:center;gap:10px;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--edge)}
+  #edColors{display:flex;gap:8px;flex:1;overflow-x:auto;padding:4px}
+  .sw{width:30px;height:30px;border-radius:50%;flex:none;background:var(--cbg);box-shadow:inset 0 0 0 1px var(--muted)}
+  .sw.sel{box-shadow:0 0 0 3px var(--accent)}
+
+  /* ---------- Sheet, dialog, toast ---------- */
+  .scrim{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center}
+  .sheet{width:100%;max-width:520px;background-color:var(--surface);background-image:var(--weave);border-radius:24px 24px 0 0;padding:12px 8px calc(16px + env(safe-area-inset-bottom,0px));max-height:85vh;overflow-y:auto}
+  .grab{width:40px;height:4px;border-radius:2px;background:var(--line);margin:0 auto 8px}
+  .row{display:flex;align-items:center;gap:14px;width:100%;text-align:left;padding:13px 14px;border-radius:12px}
+  .row:active{background:var(--bg)}
+  .row .ico{color:var(--muted)}
+  .rl{display:flex;flex-direction:column}
+  .rl small{color:var(--muted);font-size:13px;margin-top:1px}
+  .fine{font-size:12.5px;color:var(--muted);line-height:1.45;padding:10px 14px 0}
+  .dlg{background-color:var(--surface);background-image:var(--weave);width:calc(100% - 32px);max-width:440px;margin:auto;border-radius:20px;padding:18px}
+  .scrim.mid{align-items:center}
+  .dlg h3{margin:0 0 6px;font-size:19px;font-family:var(--serif)}
+  .dlg p{margin:0 0 12px;font-size:14px;color:var(--muted);line-height:1.45}
+  .dlg textarea{width:100%;height:120px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:inherit;font:13px monospace;padding:10px;resize:none}
+  .dlg .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+  .btn{padding:11px 18px;border-radius:12px;font-weight:700}
+  .btn.p{background:var(--accent);color:var(--on-accent)}
+  #toast{position:fixed;z-index:90;left:50%;transform:translateX(-50%);bottom:calc(88px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:12px;display:flex;gap:16px;align-items:center;font-size:14px;max-width:calc(100% - 28px)}
+  #toast button{font-weight:800;color:var(--bg);text-decoration:underline}
+  /* ---------- Labels ---------- */
+  .chips{display:flex;gap:8px;overflow-x:auto;padding:2px 14px 8px;scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chip{flex:none;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 14px;border-radius:18px;font-size:14px;font-weight:600;background:var(--surface);box-shadow:inset 0 0 0 1px var(--edge)}
+  .chip.on{background:var(--accent);color:var(--on-accent);box-shadow:none}
+  .lchips{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
+  .lchips span{font-size:12px;font-weight:600;padding:3px 9px;border-radius:10px;background:rgba(127,127,127,.2);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .edlabels{display:flex;flex-wrap:wrap;gap:8px;padding:14px 0 6px}
+  .edlabels .chip{background:rgba(127,127,127,.2);box-shadow:none;padding:6px 12px}
+  .edlabels .chip.add{background:none;box-shadow:inset 0 0 0 1px var(--muted);color:var(--muted)}
+  .sh{margin:4px 14px 8px;font-size:19px;font-family:var(--serif)}
+  .newlbl{display:flex;gap:8px;padding:4px 14px 8px}
+  .newlbl input{flex:1;min-width:0;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:inherit;font:inherit;padding:0 12px}
+  .cbox{flex:none;width:22px;height:22px;border-radius:6px;border:2px solid var(--muted);display:flex;align-items:center;justify-content:center}
+  .cbox.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+  .cbox .ico{width:15px;height:15px}
+  .dlg input[type=text],.dlg input[type=password]{width:100%;height:46px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:inherit;font:inherit;padding:0 12px}
+  .dlg ol{margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.5;color:var(--muted)}
+  .dlg .acts{flex-wrap:wrap}
+  .about-kv{margin:0 0 12px;border-top:1px solid var(--edge)}
+  .about-kv div{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--edge);font-size:13.5px}
+  .about-kv span{color:var(--muted)}
+  .about-kv strong{font-weight:600;text-align:right;overflow-wrap:anywhere}
+  .upd-status{padding:10px 12px;border-radius:12px;background:var(--bg);font-size:13.5px;line-height:1.45;margin:0 0 12px}
+  .upd-status.ok{color:#2E6B3E}
+  .upd-status.err{color:var(--danger)}
+  @media (prefers-color-scheme: dark){.upd-status.ok{color:#9AD8A9}}
+  .upd-tok-lbl{display:block;font-size:12.5px;color:var(--muted);margin:10px 0 6px}
+  .btn.d{color:var(--danger)}
+  label.btn{cursor:pointer;display:inline-block}
+  @media (prefers-reduced-motion: reduce){#dots.shake{animation:none}}
+</style>
+</head>
+<body>
+
+<!-- PIN pad (create / unlock / confirm) -->
+<div id="pad" class="pad" hidden>
+  <div class="pad-inner">
+    <div class="big" id="padIcon"></div>
+    <h2 id="padTitle"></h2>
+    <p id="padSub"></p>
+    <div id="dots" aria-hidden="true"></div>
+    <div id="keys"></div>
+    <button id="padCancel" hidden>Cancel</button>
+  </div>
+</div>
+
+<!-- Main app -->
+<div id="app" hidden>
+  <header class="top">
+    <label class="search"><span data-i="search"></span><input id="q" type="search" placeholder="Search notes" autocomplete="off" aria-label="Search notes"></label>
+    <button class="round" id="btnLock" data-i="lock" aria-label="Lock now"></button>
+    <button class="round" id="btnView" aria-label="Switch layout"></button>
+    <button class="round" id="btnMenu" data-i="menu" aria-label="Open menu"></button>
+  </header>
+  <div id="chips" class="chips" hidden></div>
+  <div class="vt" id="viewTitle" hidden>
+    <button class="round" id="btnBackNotes" data-i="back" aria-label="Back to notes"></button>
+    <h2>Archive</h2>
+  </div>
+  <main id="list"></main>
+  <div class="fabs" id="fabs">
+    <button class="fab alt" id="newList"><span data-i="list"></span>List</button>
+    <button class="fab" id="newNote"><span data-i="plus"></span>Note</button>
+  </div>
+</div>
+
+<!-- Editor -->
+<div id="editor" class="editor c0" hidden>
+  <div class="ed-top">
+    <button class="round" id="edBack" data-i="back" aria-label="Save and close"></button>
+    <div class="spacer"></div>
+    <button class="round" id="edPin" aria-label="Pin note"></button>
+    <button class="round" id="edArchive" data-i="archive" aria-label="Archive note"></button>
+    <button class="round" id="edDelete" data-i="trash" aria-label="Delete note"></button>
+  </div>
+  <div class="ed-body">
+    <input id="edTitle" placeholder="Title" autocomplete="off" aria-label="Title">
+    <textarea id="edText" placeholder="Write a note" aria-label="Note text"></textarea>
+    <div id="edList"></div>
+    <div id="edLabels" class="edlabels"></div>
+  </div>
+  <div class="ed-bottom">
+    <div id="edColors" role="radiogroup" aria-label="Note colour"></div>
+    <button class="round" id="edConvert" aria-label="Switch between note and list"></button>
+  </div>
+</div>
+
+<!-- Menu sheet -->
+<div id="sheet" class="scrim" hidden>
+  <div class="sheet"><div class="grab"></div><div id="sheetBody"></div></div>
+</div>
+
+<!-- Restore dialog -->
+<div id="dlg" class="scrim mid" hidden>
+  <div class="dlg">
+    <h3>Restore from backup</h3>
+    <p>Paste the encrypted backup text. This replaces all notes on this phone, and you will unlock with the PIN the backup was made with.</p>
+    <textarea id="dlgText" placeholder="Paste backup here" aria-label="Backup text"></textarea>
+    <div class="acts">
+      <button class="btn" id="dlgCancel">Cancel</button>
+      <button class="btn p" id="dlgOk">Restore</button>
+    </div>
+  </div>
+</div>
+
+<!-- Label sheet (pick labels for a note, or manage all labels) -->
+<div id="lbl" class="scrim" hidden>
+  <div class="sheet"><div class="grab"></div><h3 id="lblTitle" class="sh"></h3><div id="lblBody"></div></div>
+</div>
+
+<!-- Generic dialog -->
+<div id="modal" class="scrim mid" hidden>
+  <div class="dlg">
+    <h3 id="mTitle"></h3>
+    <div id="mBody"></div>
+    <div class="acts" id="mActs"></div>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+
+<script src="build-info.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
