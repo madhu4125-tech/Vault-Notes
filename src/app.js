@@ -6,7 +6,7 @@ const BIO_SERVER = 'com.madhu.vaultnotes';
 const PIN_LEN = 6;
 const KDF_ITER = 200000;
 const NB = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NativeBiometric) || null;
-const BUILD = Object.assign({ version: '1.2.1', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
+const BUILD = Object.assign({ version: '1.2.2', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
 const RELEASES_URL = 'https://github.com/' + BUILD.repo + '/releases/latest';
 
 /* ============ tiny helpers ============ */
@@ -714,7 +714,6 @@ async function gdAskPin(sub) {
 }
 async function gdBackup() {
   if (gdBusy) { toast('Google Drive operation already in progress'); return; }
-  if (!(await gdAskPin('Confirm to back up to Google Drive.'))) return;
   gdBusy = true;
   let prog = null;
   try {
@@ -723,14 +722,38 @@ async function gdBackup() {
     const sizeText = gdFormatBytes(enc.encode(text).length);
     prog = gdProgress('Backing up to Google Drive');
     prog.update('Choose your Google account…', { indet: true });
-    const { token, email } = await gdAuth();
+    pickerOpen = true;
+    let auth;
+    try { auth = await gdAuth(); }
+    finally { hiddenAt = 0; setTimeout(() => { pickerOpen = false; }, 1000); }
+    const { token, email } = auth;
     const acct = email || 'Google account';
-    const rows = [['Account', acct], sizeText ? ['Backup size', sizeText] : null];
-    prog.update('Checking existing backup…', { rows, indet: true });
+    const checkRows = [['Account', acct], sizeText ? ['Backup size', sizeText] : null];
+    prog.update('Checking existing backup…', { rows: checkRows, indet: true });
     const f = await gdFind(token);
-    prog.update('Uploading encrypted backup…', { rows, pct: 0 });
+    prog.close();
+    prog = null;
+    const kv = (k, v) => h('div', {}, h('span', { text: k }), h('strong', { text: v }));
+    const existingText = f ? new Date(f.modifiedTime).toLocaleString() : 'None yet';
+    const confirmBody = h('div', {},
+      h('div', { class: 'about-kv' },
+        kv('Account', acct),
+        kv('Existing backup', existingText),
+        sizeText ? kv('Backup size', sizeText) : null
+      ),
+      h('p', { text: f ? 'This replaces your previous encrypted backup in this Google account.' : 'This uploads an encrypted copy of your notes to this Google account.' })
+    );
+    const ok = await modal({
+      title: 'Back up to Google Drive?',
+      body: confirmBody,
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Back up now', value: true, primary: true }]
+    });
+    if (!ok) return;
+    if (!(await gdAskPin('Confirm your PIN to back up to ' + acct + '.'))) return;
+    prog = gdProgress('Backing up to Google Drive');
+    prog.update('Uploading encrypted backup…', { rows: checkRows, pct: 0 });
     await gdPut(token, f && f.id, text, (loaded, total) => {
-      prog.update('Uploading encrypted backup…', { rows, pct: (loaded / total) * 100 });
+      prog.update('Uploading encrypted backup…', { rows: checkRows, pct: (loaded / total) * 100 });
     });
     const now = Date.now();
     localStorage.setItem('vn_gdlast', String(now));
@@ -750,13 +773,16 @@ async function gdBackup() {
 }
 async function gdRestore() {
   if (gdBusy) { toast('Google Drive operation already in progress'); return; }
-  if (!(await gdAskPin('Confirm to restore from Google Drive.'))) return;
   gdBusy = true;
   let prog = null;
   try {
     prog = gdProgress('Restore from Google Drive');
     prog.update('Choose your Google account…', { indet: true });
-    const { token, email } = await gdAuth();
+    pickerOpen = true;
+    let auth;
+    try { auth = await gdAuth(); }
+    finally { hiddenAt = 0; setTimeout(() => { pickerOpen = false; }, 1000); }
+    const { token, email } = auth;
     const acct = email || 'Google account';
     prog.update('Looking for backup…', { rows: [['Account', acct]], indet: true });
     const f = await gdFind(token);
@@ -780,6 +806,7 @@ async function gdRestore() {
       buttons: [{ label: 'Cancel', value: false }, { label: 'Restore', value: true, primary: true }]
     });
     if (!ok) return;
+    if (!(await gdAskPin('Confirm your PIN to restore from ' + acct + '.'))) return;
     const rows = [['Account', acct], ['Backup created', createdText], sizeText ? ['Backup size', sizeText] : null];
     prog = gdProgress('Restoring from Google Drive');
     prog.update('Downloading encrypted backup…', { rows, pct: 0 });

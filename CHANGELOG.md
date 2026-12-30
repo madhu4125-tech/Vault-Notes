@@ -2,6 +2,12 @@
 
 All notable changes to Vault Notes are documented here.
 
+## [1.2.2] - 2026-12-30
+
+### Improved
+- **Google Drive backup & restore flow:** Now lets you select your Google account and review/confirm the backup details (account email, existing backup / created timestamp, and backup size) **before** prompting for your PIN.
+- Prevented auto-lock from interrupting the Google account picker (`pickerOpen = true` during `gdAuth()`).
+
 ## [1.2.1] - 2026-12-30
 
 ### Improved
