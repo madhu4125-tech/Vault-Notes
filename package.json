@@ -1,6 +1,6 @@
 {
   "name": "vault-notes",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "Keep-style notes with PIN and fingerprint lock",
   "scripts": {},
