@@ -2,6 +2,13 @@
 
 All notable changes to Vault Notes are documented here.
 
+## [1.2.1] - 2026-12-30
+
+### Improved
+- **Google Drive backup:** Added a progress dialog with a real upload progress bar (`XMLHttpRequest`), the Google account email being backed up to, and backup size.
+- **Google Drive restore:** Added a progress dialog showing the Google account email, when the backup was created, backup size, and real download progress (`XMLHttpRequest`), plus a structured confirmation dialog before restoring.
+- Displayed the last backup's Google account email alongside the timestamp in the menu sheet and **About Vault Notes**.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added
