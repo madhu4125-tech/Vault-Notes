@@ -6,7 +6,7 @@ const BIO_SERVER = 'com.madhu.vaultnotes';
 const PIN_LEN = 6;
 const KDF_ITER = 200000;
 const NB = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NativeBiometric) || null;
-const BUILD = Object.assign({ version: '1.2.0', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
+const BUILD = Object.assign({ version: '1.2.1', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
 const RELEASES_URL = 'https://github.com/' + BUILD.repo + '/releases/latest';
 
 /* ============ tiny helpers ============ */
@@ -588,18 +588,97 @@ const GD_NAME = 'vault-notes-backup.json';
 const GA = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.GoogleAuth) || null;
 let gdReady = false;
 let gdBusy = false;
+function gdFormatBytes(n) {
+  const bytes = +n || 0;
+  if (bytes <= 0) return '';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+}
 function gdLastText() {
   const t = +localStorage.getItem('vn_gdlast') || 0;
-  return t ? 'Last backup: ' + new Date(t).toLocaleString() : 'Encrypted copy in your Google Drive';
+  const acct = localStorage.getItem('vn_gdacct') || '';
+  if (!t) return 'Encrypted copy in your Google Drive';
+  return 'Last backup: ' + new Date(t).toLocaleString() + (acct ? ' · ' + acct : '');
 }
-async function gdToken() {
+function gdProgress(title) {
+  const m = $('#modal');
+  $('#mTitle').textContent = title;
+  const statusEl = h('p', { text: 'Starting…' });
+  const kvBox = h('div', { class: 'about-kv', hidden: '' });
+  const bar = h('div', { class: 'pbar indet', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i'));
+  const fill = bar.firstChild;
+  const pctEl = h('p', { class: 'fine', style: 'padding:0;text-align:right', text: '' });
+  const mb = $('#mBody');
+  mb.replaceChildren(statusEl, kvBox, bar, pctEl);
+  $('#mActs').replaceChildren();
+  m.hidden = false;
+  let open = true;
+  const dismiss = () => { if (open) { open = false; m.hidden = true; } };
+  pushOverlay(dismiss);
+  return {
+    update(status, opts) {
+      if (status != null) statusEl.textContent = status;
+      const o = opts || {};
+      if (o.rows) {
+        kvBox.replaceChildren(...o.rows.filter(Boolean).map(([k, v]) => h('div', {}, h('span', { text: k }), h('strong', { text: v }))));
+        kvBox.hidden = !kvBox.childNodes.length;
+      }
+      if (typeof o.pct === 'number') {
+        const p = Math.max(0, Math.min(100, Math.round(o.pct)));
+        bar.classList.remove('indet');
+        bar.setAttribute('aria-valuenow', String(p));
+        fill.style.width = p + '%';
+        pctEl.textContent = p + '%';
+      } else if (o.indet !== false) {
+        bar.classList.add('indet');
+        bar.removeAttribute('aria-valuenow');
+        fill.style.width = '';
+        pctEl.textContent = '';
+      }
+    },
+    close() {
+      if (!open) return;
+      const idx = stack.lastIndexOf(dismiss);
+      if (idx >= 0) stack.splice(idx, 1);
+      dismiss();
+    }
+  };
+}
+async function gdAuth() {
   const ga = GA();
   if (!ga) throw new Error('Google sign-in is not available in this build');
   if (!gdReady) { await ga.initialize({ clientId: GD_WEB_CLIENT, scopes: [GD_SCOPE], grantOfflineAccess: false }); gdReady = true; }
   const u = await ga.signIn();
-  const t = u && u.authentication && u.authentication.accessToken;
-  if (!t) throw new Error('Google did not give access');
-  return t;
+  const token = u && u.authentication && u.authentication.accessToken;
+  if (!token) throw new Error('Google did not give access');
+  const email = (u && u.email) || '';
+  return { token, email };
+}
+function gdXhr(tok, url, opts, onProgress) {
+  return new Promise((resolve, reject) => {
+    const o = opts || {};
+    const xhr = new XMLHttpRequest();
+    xhr.open(o.method || 'GET', url, true);
+    xhr.timeout = 45000;
+    xhr.setRequestHeader('Authorization', 'Bearer ' + tok);
+    const hdrs = o.headers || {};
+    Object.keys(hdrs).forEach(k => xhr.setRequestHeader(k, hdrs[k]));
+    if (onProgress) {
+      if (o.body != null && xhr.upload) {
+        xhr.upload.onprogress = e => { if (e.lengthComputable && e.total > 0) onProgress(e.loaded, e.total); };
+      } else {
+        xhr.onprogress = e => { if (e.total > 0) onProgress(e.loaded, e.total); else if (o.totalBytes > 0) onProgress(e.loaded, o.totalBytes); };
+      }
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.responseText);
+      else { const e = new Error('Drive error ' + xhr.status); e.status = xhr.status; reject(e); }
+    };
+    xhr.onerror = () => reject(new Error('NetworkError'));
+    xhr.ontimeout = () => reject(new Error('NetworkError: request timed out'));
+    xhr.send(o.body != null ? o.body : null);
+  });
 }
 async function gdCall(tok, url, opts) {
   const r = await fetchWithTimeout(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + tok }, (opts && opts.headers) || {}) }), 30000);
@@ -608,20 +687,20 @@ async function gdCall(tok, url, opts) {
 }
 async function gdFind(tok) {
   const q = encodeURIComponent("name='" + GD_NAME + "' and trashed=false");
-  const r = await gdCall(tok, 'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&orderBy=modifiedTime%20desc&fields=files(id,modifiedTime)&q=' + q);
+  const r = await gdCall(tok, 'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&orderBy=modifiedTime%20desc&fields=files(id,modifiedTime,size)&q=' + q);
   const j = await r.json();
   return (j.files && j.files[0]) || null;
 }
-async function gdPut(tok, id, text) {
+async function gdPut(tok, id, text, onProgress) {
   if (id) {
-    await gdCall(tok, 'https://www.googleapis.com/upload/drive/v3/files/' + id + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: text });
+    await gdXhr(tok, 'https://www.googleapis.com/upload/drive/v3/files/' + id + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: text }, onProgress);
     return;
   }
   const bd = 'vnbd' + uid();
   const body = '--' + bd + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' +
     JSON.stringify({ name: GD_NAME, parents: ['appDataFolder'] }) +
     '\r\n--' + bd + '\r\nContent-Type: application/json\r\n\r\n' + text + '\r\n--' + bd + '--';
-  await gdCall(tok, 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + bd }, body });
+  await gdXhr(tok, 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + bd }, body }, onProgress);
 }
 function gdErr(e) {
   const m = String((e && (e.message || e.error || e.code)) || e || '');
@@ -637,38 +716,91 @@ async function gdBackup() {
   if (gdBusy) { toast('Google Drive operation already in progress'); return; }
   if (!(await gdAskPin('Confirm to back up to Google Drive.'))) return;
   gdBusy = true;
-  toast('Backing up to Google Drive…');
+  let prog = null;
   try {
     await chain;
     const text = backupText();
-    const tok = await gdToken();
-    const f = await gdFind(tok);
-    await gdPut(tok, f && f.id, text);
-    localStorage.setItem('vn_gdlast', String(Date.now()));
-    toast('Backed up to Google Drive');
-  } catch (e) { toast(gdErr(e)); }
-  finally { gdBusy = false; }
+    const sizeText = gdFormatBytes(enc.encode(text).length);
+    prog = gdProgress('Backing up to Google Drive');
+    prog.update('Choose your Google account…', { indet: true });
+    const { token, email } = await gdAuth();
+    const acct = email || 'Google account';
+    const rows = [['Account', acct], sizeText ? ['Backup size', sizeText] : null];
+    prog.update('Checking existing backup…', { rows, indet: true });
+    const f = await gdFind(token);
+    prog.update('Uploading encrypted backup…', { rows, pct: 0 });
+    await gdPut(token, f && f.id, text, (loaded, total) => {
+      prog.update('Uploading encrypted backup…', { rows, pct: (loaded / total) * 100 });
+    });
+    const now = Date.now();
+    localStorage.setItem('vn_gdlast', String(now));
+    if (email) localStorage.setItem('vn_gdacct', email); else localStorage.removeItem('vn_gdacct');
+    prog.update('Backup complete!', { rows: [['Account', acct], ['Backed up', new Date(now).toLocaleString()], sizeText ? ['Backup size', sizeText] : null], pct: 100 });
+    await new Promise(r => setTimeout(r, 700));
+    prog.close();
+    prog = null;
+    toast('Backed up to Google Drive' + (email ? ' (' + email + ')' : ''));
+  } catch (e) {
+    if (prog) prog.close();
+    toast(gdErr(e));
+  } finally {
+    if (prog) prog.close();
+    gdBusy = false;
+  }
 }
 async function gdRestore() {
   if (gdBusy) { toast('Google Drive operation already in progress'); return; }
   if (!(await gdAskPin('Confirm to restore from Google Drive.'))) return;
   gdBusy = true;
+  let prog = null;
   try {
-    const tok = await gdToken();
-    const f = await gdFind(tok);
-    if (!f) { toast('No backup found in Google Drive'); return; }
+    prog = gdProgress('Restore from Google Drive');
+    prog.update('Choose your Google account…', { indet: true });
+    const { token, email } = await gdAuth();
+    const acct = email || 'Google account';
+    prog.update('Looking for backup…', { rows: [['Account', acct]], indet: true });
+    const f = await gdFind(token);
+    prog.close();
+    prog = null;
+    if (!f) { toast('No backup found in ' + acct); return; }
+    const createdText = new Date(f.modifiedTime).toLocaleString();
+    const sizeText = gdFormatBytes(f.size);
+    const kv = (k, v) => h('div', {}, h('span', { text: k }), h('strong', { text: v }));
+    const confirmBody = h('div', {},
+      h('div', { class: 'about-kv' },
+        kv('Account', acct),
+        kv('Backup created', createdText),
+        sizeText ? kv('Backup size', sizeText) : null
+      ),
+      h('p', { text: 'This replaces every note on this phone with that backup, and you will need the PIN that was in use when it was made.' })
+    );
     const ok = await modal({
       title: 'Restore from Google Drive?',
-      text: 'Backup from ' + new Date(f.modifiedTime).toLocaleString() + '. This replaces every note on this phone with that backup, and you will need the PIN that was in use when it was made.',
+      body: confirmBody,
       buttons: [{ label: 'Cancel', value: false }, { label: 'Restore', value: true, primary: true }]
     });
     if (!ok) return;
-    const r = await gdCall(tok, 'https://www.googleapis.com/drive/v3/files/' + f.id + '?alt=media');
-    let obj; try { obj = JSON.parse(await r.text()); } catch (e) { obj = null; }
-    if (!(await applyBackup(obj))) return;
+    const rows = [['Account', acct], ['Backup created', createdText], sizeText ? ['Backup size', sizeText] : null];
+    prog = gdProgress('Restoring from Google Drive');
+    prog.update('Downloading encrypted backup…', { rows, pct: 0 });
+    const rawText = await gdXhr(token, 'https://www.googleapis.com/drive/v3/files/' + f.id + '?alt=media', { totalBytes: +f.size || 0 }, (loaded, total) => {
+      prog.update('Downloading encrypted backup…', { rows, pct: (loaded / total) * 100 });
+    });
+    prog.update('Applying backup…', { rows, pct: 100 });
+    let obj; try { obj = JSON.parse(rawText); } catch (e) { obj = null; }
+    if (!(await applyBackup(obj))) { prog.close(); prog = null; return; }
+    localStorage.setItem('vn_gdlast', String(new Date(f.modifiedTime).getTime() || Date.now()));
+    if (email) localStorage.setItem('vn_gdacct', email);
+    prog.close();
+    prog = null;
     lockNow();
-  } catch (e) { toast(gdErr(e)); }
-  finally { gdBusy = false; }
+  } catch (e) {
+    if (prog) prog.close();
+    toast(gdErr(e));
+  } finally {
+    if (prog) prog.close();
+    gdBusy = false;
+  }
 }
 
 /* ============ labels ============ */
@@ -959,6 +1091,7 @@ async function openAbout() {
   const archivedCount = notes.filter(n => n.archived).length;
   const activeCount = notes.length - archivedCount;
   const lastBackup = +localStorage.getItem('vn_gdlast') || 0;
+  const lastAcct = localStorage.getItem('vn_gdacct') || '';
   const kv = (k, v) => h('div', {}, h('span', { text: k }), h('strong', { text: v }));
   const body = h('div', {},
     h('p', { text: 'Private Keep-style notes encrypted locally with your PIN and optional fingerprint unlock.' }),
@@ -968,7 +1101,7 @@ async function openAbout() {
       kv('Built', formatBuildDate(BUILD.builtAt)),
       kv('Notes', activeCount + ' active · ' + archivedCount + ' archived'),
       kv('Labels', String(labels.length)),
-      kv('Last Drive backup', lastBackup ? new Date(lastBackup).toLocaleString() : 'Never'),
+      kv('Last Drive backup', lastBackup ? new Date(lastBackup).toLocaleString() + (lastAcct ? ' · ' + lastAcct : '') : 'Never'),
       kv('Encryption', 'AES-256-GCM · PBKDF2 (' + ((meta && meta.iter) || KDF_ITER).toLocaleString() + ')'),
       kv('Screen capture', 'Blocked on Android (FLAG_SECURE)')
     )
