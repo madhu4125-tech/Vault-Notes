@@ -2,6 +2,13 @@
 
 All notable changes to Vault Notes are documented here.
 
+## [1.1.1] - 2026-12-30
+
+### Fixed
+- Fixed in-app APK download failing in Android WebView due to missing CORS headers on GitHub's `release-assets.githubusercontent.com` redirect: now uses native Capacitor `Filesystem.downloadFile()` with a direct `browser_download_url` fallback.
+- Parsed remote version and commit directly from the GitHub Release API body/title instead of fetching `version.json` through the CORS-blocked redirect.
+- Updated updater helper text to reflect that the GitHub token is optional for public repositories.
+
 ## [1.1.0] - 2026-12-30
 
 ### Security
