@@ -5,6 +5,8 @@ const $ = s => document.querySelector(s);
 const BIO_SERVER = 'com.madhu.vaultnotes';
 const PIN_LEN = 6;
 const NB = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NativeBiometric) || null;
+const BUILD = Object.assign({ version: '1.0.0', commit: 'dev', builtAt: '', repo: 'madhu4125-tech/Vault-Notes' }, window.VN_BUILD || {});
+const RELEASES_URL = 'https://github.com/' + BUILD.repo + '/releases/latest';
 
 /* ============ tiny helpers ============ */
 const P = {
@@ -28,7 +30,9 @@ const P = {
   restore:'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
   tag:'<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
   download:'<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
-  upload:'<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+  upload:'<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
+  info:'<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  refresh:'<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>'
 };
 function icon(n) {
   const s = document.createElement('span');
@@ -71,7 +75,7 @@ async function open(k, box) {
 
 /* ============ state ============ */
 let meta = JSON.parse(localStorage.getItem('vn_meta') || 'null');
-let key = null, pin = '', notes = [], labels = [], activeLabel = null;
+let key = null, pin = '', notes = [], labels = [], settings = {}, activeLabel = null;
 let view = 'notes', query = '';
 let gridView = localStorage.getItem('vn_grid') !== '0';
 let bioAvail = false;
@@ -81,7 +85,7 @@ const saveMeta = () => localStorage.setItem('vn_meta', JSON.stringify(meta));
 let chain = Promise.resolve();
 function persist() {
   if (!key) return chain;
-  const k = key, snap = JSON.stringify({ notes, labels });   // snapshot now, so locking can't write an empty list
+  const k = key, snap = JSON.stringify({ notes, labels, settings });   // snapshot now, so locking can't write an empty list
   chain = chain.then(async () => {
     localStorage.setItem('vn_data', JSON.stringify(await seal(k, snap)));
   }).catch(e => console.error(e));
@@ -184,7 +188,7 @@ async function createVault(p) {
   const salt = crypto.getRandomValues(new Uint8Array(16)), iter = 200000;
   const k = await deriveKey(p, salt, iter);
   meta = { v: 1, salt: b64(salt), iter, verifier: await seal(k, 'ok'), bio: false, autolock: 0 };
-  saveMeta(); key = k; pin = p; notes = []; labels = [];
+  saveMeta(); key = k; pin = p; notes = []; labels = []; settings = {};
   await persist();
 }
 async function tryPin(p) {
@@ -194,13 +198,13 @@ async function tryPin(p) {
     if ((await open(k, meta.verifier)) !== 'ok') return false;
   } catch (e) { return false; }
   const raw = localStorage.getItem('vn_data');
-  let list = [], lbls = [];
+  let list = [], lbls = [], sets = {};
   if (raw) {
-    try { const d = JSON.parse(await open(k, JSON.parse(raw))); list = d.notes || []; lbls = d.labels || []; }
+    try { const d = JSON.parse(await open(k, JSON.parse(raw))); list = d.notes || []; lbls = d.labels || []; sets = d.settings && typeof d.settings === 'object' ? d.settings : {}; }
     catch (e) { throw new Error('unreadable'); }
   }
   list.forEach(n => { n.labels = n.labels || []; n.labels.forEach(l => { if (!lbls.includes(l)) lbls.push(l); }); });
-  key = k; pin = p; notes = list; labels = lbls; sortLabels();
+  key = k; pin = p; notes = list; labels = lbls; settings = sets; sortLabels();
   return true;
 }
 async function setupFlow() {
@@ -248,8 +252,8 @@ function showApp() {
 function lockNow() {
   if (!key) return;
   while (stack.length) { try { stack.pop()(); } catch (e) {} }   // saves an open editor first
-  key = null; pin = ''; notes = []; labels = []; activeLabel = null; ed = null;
-  ['#editor', '#sheet', '#dlg'].forEach(s => { $(s).hidden = true; });
+  key = null; pin = ''; notes = []; labels = []; settings = {}; activeLabel = null; ed = null;
+  ['#editor', '#sheet', '#dlg', '#lbl', '#modal'].forEach(s => { $(s).hidden = true; });
   $('#app').hidden = true; $('#list').replaceChildren(); $('#q').value = ''; query = '';
   unlockFlow();
 }
@@ -455,6 +459,8 @@ function buildSheet() {
     row('download', 'Restore from Google Drive', '', () => closeThen(gdRestore)),
     row('copy', 'Copy encrypted backup', 'Paste it somewhere safe', () => closeThen(copyBackup)),
     row('restore', 'Restore from backup', '', () => closeThen(openRestore)),
+    row('refresh', 'Check for updates', 'v' + BUILD.version + (BUILD.commit && BUILD.commit !== 'dev' ? ' · ' + BUILD.commit : ''), () => closeThen(openUpdates)),
+    row('info', 'About Vault Notes', 'Version, security, and stats', () => closeThen(openAbout)),
     h('p', { class: 'fine', text: 'Notes are encrypted on this phone with AES-256, using a key made from your PIN. If you forget the PIN they cannot be recovered, so keep a backup.' })
   );
 }
@@ -479,7 +485,7 @@ async function changePin() {
     const salt = crypto.getRandomValues(new Uint8Array(16)), iter = 200000;
     const k2 = await deriveKey(a, salt, iter);
     const verifier = await seal(k2, 'ok');
-    const box = await seal(k2, JSON.stringify({ notes, labels }));
+    const box = await seal(k2, JSON.stringify({ notes, labels, settings }));
     await chain;
     localStorage.setItem('vn_data', JSON.stringify(box));
     meta = Object.assign(meta, { salt: b64(salt), iter, verifier });
@@ -894,6 +900,192 @@ async function importFilesInner(files) {
   if (skipped) lines.push(skipped + ' skipped (trashed or empty).');
   if (bad) lines.push(bad + ' file(s) could not be read' + (firstErr ? ' (' + firstErr + ')' : '') + '. If the zip fails, unzip it and pick the .json files from the Keep folder.');
   await modal({ title: 'Import finished', text: lines.join(' '), buttons: [{ label: 'Done', value: true, primary: true }] });
+}
+
+/* ============ about & app updates ============ */
+function formatBuildDate(iso) {
+  if (!iso) return 'Local build';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+async function openAbout() {
+  const archivedCount = notes.filter(n => n.archived).length;
+  const activeCount = notes.length - archivedCount;
+  const lastBackup = +localStorage.getItem('vn_gdlast') || 0;
+  const kv = (k, v) => h('div', {}, h('span', { text: k }), h('strong', { text: v }));
+  const body = h('div', {},
+    h('p', { text: 'Private Keep-style notes encrypted locally with your PIN and optional fingerprint unlock.' }),
+    h('div', { class: 'about-kv' },
+      kv('Version', 'v' + BUILD.version),
+      kv('Build', BUILD.commit || 'dev'),
+      kv('Built', formatBuildDate(BUILD.builtAt)),
+      kv('Notes', activeCount + ' active · ' + archivedCount + ' archived'),
+      kv('Labels', String(labels.length)),
+      kv('Last Drive backup', lastBackup ? new Date(lastBackup).toLocaleString() : 'Never'),
+      kv('Encryption', 'AES-256-GCM · PBKDF2 (' + ((meta && meta.iter) || 200000).toLocaleString() + ')'),
+      kv('Screen capture', 'Blocked on Android (FLAG_SECURE)')
+    )
+  );
+  const act = await modal({
+    title: 'About Vault Notes',
+    body,
+    buttons: [
+      { label: 'Check for updates', value: 'updates' },
+      { label: 'Close', value: null, primary: true }
+    ]
+  });
+  if (act === 'updates') openUpdates();
+}
+
+async function fetchWithTimeout(url, opts, ms) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms || 15000);
+  try { return await fetch(url, Object.assign({}, opts, { signal: ac.signal })); }
+  finally { clearTimeout(timer); }
+}
+async function ghReleaseInfo(token) {
+  const headers = { Accept: 'application/vnd.github+json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const r = await fetchWithTimeout('https://api.github.com/repos/' + BUILD.repo + '/releases/tags/latest', { headers }, 15000);
+  if (r.status === 401 || r.status === 403) throw new Error('GitHub refused the token. Check that it has Contents: Read-only access to Vault-Notes.');
+  if (r.status === 404) throw new Error(token ? 'No "latest" release found, or the token lacks access to this private repo.' : 'This repo is private. Add a read-only GitHub token below, or open Releases in your browser.');
+  if (!r.ok) throw new Error('GitHub returned HTTP ' + r.status);
+  const rel = await r.json();
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const apk = assets.find(a => /\.apk$/i.test(a.name)) || null;
+  const verAsset = assets.find(a => a.name === 'version.json') || null;
+  let remoteCommit = '', remoteBuiltAt = rel.published_at || '', remoteVersion = '';
+  if (verAsset && verAsset.url) {
+    try {
+      const vr = await fetchWithTimeout(verAsset.url, { headers: Object.assign({}, headers, { Accept: 'application/octet-stream' }) }, 15000);
+      if (vr.ok) {
+        const vj = await vr.json();
+        remoteCommit = String(vj.commit || '');
+        remoteBuiltAt = String(vj.builtAt || remoteBuiltAt);
+        remoteVersion = String(vj.version || '');
+      }
+    } catch (e) {}
+  }
+  if (!remoteCommit && rel.body) {
+    const m = /commit\s+([0-9a-f]{7,40})/i.exec(rel.body);
+    if (m) remoteCommit = m[1].slice(0, 7);
+  }
+  return { apk, commit: remoteCommit, builtAt: remoteBuiltAt, version: remoteVersion, url: rel.html_url || RELEASES_URL };
+}
+async function downloadReleaseApk(apk, token) {
+  const headers = { Accept: 'application/octet-stream' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const r = await fetchWithTimeout(apk.url, { headers }, 60000);
+  if (!r.ok) throw new Error('Download failed (HTTP ' + r.status + ')');
+  const buf = new Uint8Array(await r.arrayBuffer());
+  const pl = (window.Capacitor && window.Capacitor.Plugins) || {};
+  if (pl.Filesystem && pl.Share) {
+    const name = 'vault-notes-update.apk';
+    const list = JSON.parse(localStorage.getItem('vn_exports') || '[]');
+    if (!list.includes(name)) { list.push(name); localStorage.setItem('vn_exports', JSON.stringify(list)); }
+    const written = await pl.Filesystem.writeFile({ path: name, data: b64(buf), directory: 'CACHE' });
+    await pl.Share.share({ title: apk.name || 'vault-notes.apk', dialogTitle: 'Install Vault Notes update', url: written.uri });
+    return 'shared';
+  }
+  const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.android.package-archive' }));
+  const a = h('a', { href: blobUrl, download: apk.name || 'vault-notes.apk' });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+  return 'downloaded';
+}
+async function openUpdates() {
+  const currentTok = (settings && settings.ghToken) || '';
+  const statusEl = h('p', { class: 'upd-status', text: 'Current build: v' + BUILD.version + ' (' + (BUILD.commit || 'dev') + ')' });
+  const tokInp = h('input', { type: 'password', placeholder: currentTok ? 'Token saved (paste to replace)' : 'Fine-grained GitHub token (optional)', autocomplete: 'off', 'aria-label': 'GitHub read-only token' });
+  const infoBox = h('div');
+  const dlBtn = h('button', { class: 'btn p', text: 'Download APK', hidden: '' });
+  const checkBtn = h('button', { class: 'btn p', text: 'Check now' });
+  const saveTokBtn = h('button', { class: 'btn', text: 'Save token' });
+  const clearTokBtn = h('button', { class: 'btn d', text: 'Remove token' });
+  clearTokBtn.hidden = !currentTok;
+  let latest = null;
+  let busy = false;
+
+  const setStatus = (msg, kind) => {
+    statusEl.textContent = msg;
+    statusEl.className = 'upd-status' + (kind ? ' ' + kind : '');
+  };
+  const runCheck = async () => {
+    if (busy) return;
+    busy = true; dlBtn.hidden = true; infoBox.replaceChildren();
+    setStatus('Checking GitHub Releases…');
+    try {
+      const tok = tokInp.value.trim() || ((settings && settings.ghToken) || '');
+      latest = await ghReleaseInfo(tok);
+      const localC = (BUILD.commit || '').slice(0, 7);
+      const remoteC = (latest.commit || '').slice(0, 7);
+      if (remoteC && localC && localC !== 'dev' && remoteC === localC) {
+        setStatus('You are up to date (commit ' + remoteC + ').', 'ok');
+      } else if (remoteC) {
+        setStatus('Update available: ' + (latest.version ? 'v' + latest.version + ' ' : '') + '(' + remoteC + ')' + (latest.builtAt ? ' · built ' + formatBuildDate(latest.builtAt) : ''), 'ok');
+        if (latest.apk) dlBtn.hidden = false;
+      } else {
+        setStatus('Latest release found' + (latest.builtAt ? ' (' + formatBuildDate(latest.builtAt) + ')' : '') + '.', 'ok');
+        if (latest.apk) dlBtn.hidden = false;
+      }
+    } catch (e) {
+      latest = null;
+      setStatus(e && e.message ? e.message : 'Could not check for updates.', 'err');
+    } finally { busy = false; }
+  };
+
+  checkBtn.addEventListener('click', runCheck);
+  saveTokBtn.addEventListener('click', async () => {
+    const val = tokInp.value.trim();
+    if (!val) { toast('Paste a token first'); return; }
+    settings = Object.assign({}, settings, { ghToken: val });
+    await persist();
+    tokInp.value = '';
+    tokInp.placeholder = 'Token saved (paste to replace)';
+    clearTokBtn.hidden = false;
+    toast('Token saved encrypted in your vault');
+    runCheck();
+  });
+  clearTokBtn.addEventListener('click', async () => {
+    settings = Object.assign({}, settings);
+    delete settings.ghToken;
+    await persist();
+    tokInp.value = '';
+    tokInp.placeholder = 'Fine-grained GitHub token (optional)';
+    clearTokBtn.hidden = true;
+    latest = null; dlBtn.hidden = true;
+    setStatus('Token removed. Open Releases in your browser or add a new token.');
+  });
+  dlBtn.addEventListener('click', async () => {
+    if (busy || !latest || !latest.apk) return;
+    busy = true;
+    setStatus('Downloading APK…');
+    try {
+      const tok = tokInp.value.trim() || ((settings && settings.ghToken) || '');
+      const res = await downloadReleaseApk(latest.apk, tok);
+      setStatus(res === 'shared' ? 'APK saved. Open it from the share sheet to install.' : 'APK downloaded.', 'ok');
+    } catch (e) {
+      setStatus(e && e.message ? e.message : 'Could not download APK.', 'err');
+    } finally { busy = false; }
+  });
+
+  const body = h('div', {},
+    statusEl,
+    infoBox,
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px' }, checkBtn, dlBtn),
+    h('label', { class: 'upd-tok-lbl', text: 'Private repo access (stored encrypted in your vault). Create a fine-grained GitHub token with Contents: Read-only for Vault-Notes.' }),
+    tokInp,
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, saveTokBtn, clearTokBtn)
+  );
+  const act = await modal({
+    title: 'App updates',
+    body,
+    buttons: [
+      { label: 'Open Releases', value: 'open' },
+      { label: 'Close', value: null, primary: true }
+    ]
+  });
+  if (act === 'open') window.open(RELEASES_URL, '_blank', 'noopener');
 }
 
 /* ============ wiring ============ */
