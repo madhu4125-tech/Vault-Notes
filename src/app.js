@@ -989,45 +989,52 @@ async function ghReleaseInfo(token) {
   const rel = await r.json();
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
   const apk = assets.find(a => /\.apk$/i.test(a.name)) || null;
-  const verAsset = assets.find(a => a.name === 'version.json') || null;
   let remoteCommit = '', remoteBuiltAt = rel.published_at || '', remoteVersion = '';
-  if (verAsset && verAsset.url) {
-    try {
-      const vr = await fetchWithTimeout(verAsset.url, { headers: Object.assign({}, headers, { Accept: 'application/octet-stream' }) }, 15000);
-      if (vr.ok) {
-        const vj = await vr.json();
-        remoteCommit = String(vj.commit || '');
-        remoteBuiltAt = String(vj.builtAt || remoteBuiltAt);
-        remoteVersion = String(vj.version || '');
-      }
-    } catch (e) {}
+  if (rel.body) {
+    const mc = /commit\s+([0-9a-f]{7,40})/i.exec(rel.body);
+    if (mc) remoteCommit = mc[1].slice(0, 7);
+    const mv = /\bv(\d+\.\d+\.\d+)\b/i.exec(rel.body);
+    if (mv) remoteVersion = mv[1];
   }
-  if (!remoteCommit && rel.body) {
-    const m = /commit\s+([0-9a-f]{7,40})/i.exec(rel.body);
-    if (m) remoteCommit = m[1].slice(0, 7);
+  if (!remoteVersion && rel.name) {
+    const mv2 = /\bv(\d+\.\d+\.\d+)\b/i.exec(rel.name);
+    if (mv2) remoteVersion = mv2[1];
   }
   return { apk, commit: remoteCommit, builtAt: remoteBuiltAt, version: remoteVersion, url: rel.html_url || RELEASES_URL };
 }
 async function downloadReleaseApk(apk, token) {
-  const headers = { Accept: 'application/octet-stream' };
-  if (token) headers.Authorization = 'Bearer ' + token;
-  const r = await fetchWithTimeout(apk.url, { headers }, 60000);
-  if (!r.ok) throw new Error('Download failed (HTTP ' + r.status + ')');
-  const buf = new Uint8Array(await r.arrayBuffer());
   const pl = (window.Capacitor && window.Capacitor.Plugins) || {};
-  if (pl.Filesystem && pl.Share) {
+  const directUrl = apk.browser_download_url || apk.url;
+  const useApiUrl = !!(token && apk.url);
+  const url = useApiUrl ? apk.url : directUrl;
+  const headers = useApiUrl ? { Accept: 'application/octet-stream', Authorization: 'Bearer ' + token } : {};
+
+  if (pl.Filesystem && pl.Filesystem.downloadFile) {
     const name = 'vault-notes-update.apk';
     const list = JSON.parse(localStorage.getItem('vn_exports') || '[]');
     if (!list.includes(name)) { list.push(name); localStorage.setItem('vn_exports', JSON.stringify(list)); }
-    const written = await pl.Filesystem.writeFile({ path: name, data: b64(buf), directory: 'CACHE' });
-    await pl.Share.share({ title: apk.name || 'vault-notes.apk', dialogTitle: 'Install Vault Notes update', url: written.uri });
-    return 'shared';
+    try {
+      const dl = await pl.Filesystem.downloadFile({ url, path: name, directory: 'CACHE', headers });
+      let fileUrl = dl && dl.path;
+      if (fileUrl && !/^(file|content):\/\//i.test(fileUrl) && pl.Filesystem.getUri) {
+        const u = await pl.Filesystem.getUri({ path: name, directory: 'CACHE' });
+        if (u && u.uri) fileUrl = u.uri;
+      }
+      if (pl.Share && fileUrl) {
+        await pl.Share.share({ title: apk.name || 'vault-notes.apk', dialogTitle: 'Install Vault Notes update', url: fileUrl });
+        return 'shared';
+      }
+      return 'downloaded';
+    } catch (e) {
+      if (directUrl) {
+        window.open(directUrl, '_blank', 'noopener');
+        return 'browser';
+      }
+      throw e;
+    }
   }
-  const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.android.package-archive' }));
-  const a = h('a', { href: blobUrl, download: apk.name || 'vault-notes.apk' });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-  return 'downloaded';
+  window.open(directUrl, '_blank', 'noopener');
+  return 'browser';
 }
 async function openUpdates() {
   const currentTok = (settings && settings.ghToken) || '';
@@ -1099,7 +1106,9 @@ async function openUpdates() {
     try {
       const tok = tokInp.value.trim() || ((settings && settings.ghToken) || '');
       const res = await downloadReleaseApk(latest.apk, tok);
-      setStatus(res === 'shared' ? 'APK saved. Open it from the share sheet to install.' : 'APK downloaded.', 'ok');
+      if (res === 'shared') setStatus('APK saved. Open it from the share sheet to install.', 'ok');
+      else if (res === 'browser') setStatus('Opening APK download in your browser…', 'ok');
+      else setStatus('APK downloaded.', 'ok');
     } catch (e) {
       setStatus(e && e.message ? e.message : 'Could not download APK.', 'err');
     } finally { busy = false; }
@@ -1109,7 +1118,7 @@ async function openUpdates() {
     statusEl,
     infoBox,
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px' }, checkBtn, dlBtn),
-    h('label', { class: 'upd-tok-lbl', text: 'Private repo access (stored encrypted in your vault). Create a fine-grained GitHub token with Contents: Read-only for Vault-Notes.' }),
+    h('label', { class: 'upd-tok-lbl', text: 'Optional GitHub token (only needed for private forks or higher rate limits). Stored encrypted in your vault.' }),
     tokInp,
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, saveTokBtn, clearTokBtn)
   );
